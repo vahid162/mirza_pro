@@ -79,35 +79,17 @@ if ((int) $userLock->fetchColumn() !== 1) {
     return;
 }
 if (isset($update['pre_checkout_query'])) {
-    $userid = $update['pre_checkout_query']['from']['id'];
-    $id_order = $update['pre_checkout_query']['invoice_payload'];
-    $Payment_report = select("payment_report", "*", "id_order", $id_order, "select");
-    if ($Payment_report == false || $Payment_report['payment_Status'] != "Unpaid" || (string) $Payment_report['id_user'] !== (string) $userid) {
-        telegram('answerPreCheckoutQuery', [
-            'pre_checkout_query_id' => $update['pre_checkout_query']['id'],
-            'ok' => false,
-            'error_message' => "Invoice expired",
-        ]);
-        return;
-    }
+    $query = $update['pre_checkout_query'];
+    $valid = checkoutStars($query,$query['from']['id'] ?? null,false);
     telegram('answerPreCheckoutQuery', [
-        'pre_checkout_query_id' => $update['pre_checkout_query']['id'],
-        'ok' => true,
-    ]);
-    update("payment_report", "dec_not_confirmed", json_encode($update['pre_checkout_query']), "id_order", $Payment_report['id_order']);
+        'pre_checkout_query_id' => $query['id'],
+        'ok' => (bool)$valid,
+    ] + ($valid ? [] : ['error_message'=>'Invoice expired']));
     return;
 }
 if (isset($update['message']['successful_payment'])) {
-    $id_order = $update['message']['successful_payment']['invoice_payload'];
-    $Payment_report = select("payment_report", "*", "id_order", $id_order, "select");
-    if ($Payment_report == false) {
-        return;
-    }
-    if (!claimPaymentPaid($Payment_report['id_order'])) {
-        return;
-    }
-    update("payment_report", "dec_not_confirmed", $Payment_report['dec_not_confirmed'] . json_encode($update['message']['successful_payment']), "id_order", $Payment_report['id_order']);
-    DirectPayment($Payment_report['id_order']);
+    $Payment_report = checkoutStars($update['message']['successful_payment'],$update['message']['from']['id'] ?? null,true);
+    if (!$Payment_report || !DirectPayment($Payment_report['id_order'])) return;
     $pricecashback = config_get('pay', "chashbackstar");
     $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
     if ($pricecashback != "0") {
@@ -1896,7 +1878,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $pricelastextend = $prodcut['price_product'];
     Editmessagetext($from_id, $message_id, $text_inline, json_encode(['inline_keyboard' => []]));
     if ($datain == "confirmserdiscount") {
-        cancelPendingGatewayOrders($from_id);
         $stmt = $pdo->prepare("SELECT * FROM discountsell WHERE (code_product = :code_product OR code_product = 'all') AND (code_panel = :code_panel OR code_panel = '/all') AND codeDiscount = :codeDiscount AND (agent = :agent OR agent = 'allusers') AND (type = 'all' OR type = 'extend')");
         $stmt->execute([
             ':code_product' => $userdata['code_product'],
@@ -1912,13 +1893,20 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             return;
         }
         $pricelastextend = max(0, round($pricelastextend - ($SellDiscountlimit['price'] / 100) * $pricelastextend));
+        cancelPendingGatewayOrders($from_id);
     }
     if (intval($user['pricediscount']) != 0) {
         $result = ($pricelastextend * $user['pricediscount']) / 100;
         $pricelastextend = $pricelastextend - $result;
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
+    $pricelastextend = checkoutAmount($pricelastextend);
+    if ($pricelastextend === null) return;
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+    if (($DataUserOut['status'] ?? 'Unsuccessful') === 'Unsuccessful' || !isset($DataUserOut['data_limit'],$DataUserOut['expire'])) {
+        sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
+        return;
+    }
     if ($user['Balance'] < $pricelastextend && $user['agent'] != "n2" && intval($pricelastextend) != 0) {
         $marzbandirectpay = config_get('shop', "statusdirectpabuy");
         if ($marzbandirectpay == "offdirectbuy") {
@@ -1938,23 +1926,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             return;
         } else {
             $Balance_prim = $pricelastextend - $user['Balance'];
-            cancelPendingGatewayOrders($from_id);
+            if ($datain !== "confirmserdiscount") cancelPendingGatewayOrders($from_id);
             $discountApplied = $datain == "confirmserdiscount" ? $partsdic[1] : null;
-            if ($discountApplied !== null && !consumeDiscountCode($discountApplied, $from_id)) {
+            $service_order_id = reserveRenewal($user,$nameloc['username'],$prodcut,$DataUserOut,$pricelastextend,$Balance_prim,$discountApplied,$SellDiscountlimit ?? null);
+            if (!$service_order_id) {
                 sendmessage($from_id, $textbotlang['users']['Discount']['notAllowed'], null, 'HTML');
                 return;
             }
-            $stmt = $pdo->prepare("INSERT INTO service_other (id_user, username, value, type, time, price, status, output, payable_amount) VALUES (?, ?, ?, ?, ?, ?, 'unpaid', '', ?)");
-            $stmt->execute([$from_id, $nameloc['username'], json_encode([
-                "volumebuy" => $prodcut['Volume_constraint'],
-                "Service_time" => $prodcut['Service_time'],
-                "oldvolume" => $DataUserOut['data_limit'],
-                "oldtime" => $DataUserOut['expire'],
-                'code_product' => $prodcut['code_product'],
-                'id_order' => $randomString,
-                'discount_code' => $discountApplied
-            ]), 'extend_user', date('Y/m/d H:i:s'), $pricelastextend, $Balance_prim]);
-            $service_order_id = $pdo->lastInsertId();
             update("user", "Processing_value", $Balance_prim, "id", $from_id);
             update("user", "Processing_value_one", $service_order_id, "id", $from_id);
             sendmessage($from_id, $textbotlang['users']['sell']['noCredit'], $step_payment, 'HTML');
@@ -1973,14 +1951,8 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $pricelastextend = max($pricelastextend - $cashbackextend, 0);
     }
     $discountApplied = $datain == "confirmserdiscount" ? $partsdic[1] : null;
-    if ($discountApplied !== null && !consumeDiscountCode($discountApplied, $from_id)) {
-        sendmessage($from_id, $textbotlang['users']['Discount']['notAllowed'], null, 'HTML');
-        return;
-    }
-    if (!deductBalance($user, $pricelastextend)) {
-        if ($discountApplied !== null) {
-            releaseDiscountCode($discountApplied, $from_id);
-        }
+    $renewalOrder = reserveRenewal($user,$nameloc['username'],$prodcut,$DataUserOut,$pricelastextend,null,$discountApplied,$SellDiscountlimit ?? null);
+    if (!$renewalOrder) {
         sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
         return;
     }
@@ -1994,11 +1966,8 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         ]);
     }
     $extend = $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $nameloc['username'], $prodcut['code_product'], $marzban_list_get['code_panel']);
+    if (!finishWalletOrder('service_other',$renewalOrder,$from_id,$extend)) throw new RuntimeException('Pending renewal needs review');
     if ($extend['status'] == false) {
-        addBalance($from_id, $pricelastextend);
-        if ($discountApplied !== null) {
-            releaseDiscountCode($discountApplied, $from_id);
-        }
         $extend['msg'] = json_encode($extend['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorRenewService'], $marzban_list_get['name_panel'], $nameloc['username'], $extend['msg']);
         sendmessage($from_id, $textbotlang['users']['extend']['errorSupport'], null, 'HTML');
@@ -2019,21 +1988,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     if ($cashbackextend) {
         sendmessage($from_id, sprintf($textbotlang['users']['extend']['giftCharged'], $cashbackextend), null, 'HTML');
     }
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username,value,type,time,price,output,status) VALUES (?, ?, ?, ?,?,?,?,?)");
-    $dateacc = date('Y/m/d H:i:s');
-    $value = json_encode(array(
-        "volumebuy" => $prodcut['Volume_constraint'],
-        "Service_time" => $prodcut['Service_time'],
-        "oldvolume" => $DataUserOut['data_limit'],
-        "oldtime" => $DataUserOut['expire'],
-        'code_product' => $prodcut['code_product'],
-        'id_order' => $randomString
-    ));
-    $type = "extend_user";
-    $status = "paid";
-    $extend_json = json_encode($extend);
-    $stmt->execute([$from_id, $nameloc['username'], $value, $type, $dateacc, $prodcut['price_product'], $extend_json, $status]);
-    update("invoice", "Status", "active", "id_invoice", $id_invoice);
     if (intval($setting['scorestatus']) == 1 and !in_array($from_id, $admin_ids)) {
         sendmessage($from_id, $textbotlang['users']['affiliates']['pointsEarned2Alt'], null, 'html');
         $scorenew = $user['score'] + 2;
@@ -2279,11 +2233,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $volumepricelast = $volume - $result;
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
-    if (!deductBalance($user, $volumepricelast)) {
-        sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
+    if (intval($extrapricevalue) <= 0) return;
+    $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+        sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
-    $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
     $data_for_database = json_encode(array(
         'volume_value' => intval($volume) / intval($extrapricevalue),
         'priceـper_gig' => $extrapricevalue,
@@ -2291,9 +2246,14 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         'expire_old' => $DataUserOut['expire']
     ));
     $data_limit = intval($volume) / intval($extrapricevalue);
+    $extraOrder = reserveExtra($user,$nameloc['username'],'extra_user',$data_for_database,$volumepricelast,$message_id);
+    if (!$extraOrder) {
+        sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
+        return;
+    }
     $extra_volume = $ManagePanel->extra_volume($nameloc['username'], $marzban_list_get['code_panel'], $data_limit);
+    if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_volume)) throw new RuntimeException('Pending change needs review');
     if ($extra_volume['status'] == false) {
-        addBalance($from_id, $volumepricelast);
         $extra_volume['msg'] = json_encode($extra_volume['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraVolume'], $marzban_list_get['name_panel'], $nameloc['username'], $extra_volume['msg']);
         sendmessage($from_id, $textbotlang['users']['extraVolume']['serviceError'], null, 'HTML');
@@ -2307,19 +2267,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         }
         return;
     }
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price, output) VALUES (:id_user, :username, :value, :type, :time, :price, :output)");
-    $value = $data_for_database;
-    $dateacc = date('Y/m/d H:i:s');
-    $type = "extra_user";
-    $stmt->execute([
-        ':id_user' => $from_id,
-        ':username' => $nameloc['username'],
-        ':value' => $value,
-        ':type' => $type,
-        ':time' => $dateacc,
-        ':price' => $volumepricelast,
-        ':output' => json_encode($extra_volume),
-    ]);
+
     $keyboardextrafnished = json_encode([
         'inline_keyboard' => [
             [
@@ -2746,13 +2694,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $pricelasttime = $tmieextra - $result;
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
-    if (!deductBalance($user, $pricelasttime)) {
-        sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
-        return;
-    }
-    update("invoice", "Status", "active", "id_invoice", $nameloc['id_invoice']);
+    if (!is_numeric($extratimepricevalue) || $extratimepricevalue<=0) return;
     $extratimeday = $tmieextra / $extratimepricevalue;
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+        sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
+        return;
+    }
     $data_for_database = json_encode(array(
         'day' => $extratimeday,
         'priceـper_day' => $extratimepricevalue,
@@ -2761,9 +2709,14 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     ));
     $timeservice = $DataUserOut['expire'] - time();
     $day = floor($timeservice / 86400);
+    $extraOrder = reserveExtra($user,$nameloc['username'],'extra_time_user',$data_for_database,$pricelasttime,$message_id);
+    if (!$extraOrder) {
+        sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
+        return;
+    }
     $extra_time = $ManagePanel->extra_time($nameloc['username'], $marzban_list_get['code_panel'], $extratimeday);
+    if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_time)) throw new RuntimeException('Pending change needs review');
     if ($extra_time['status'] == false) {
-        addBalance($from_id, $pricelasttime);
         $extra_time['msg'] = json_encode($extra_time['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraTime'], $marzban_list_get['name_panel'], $nameloc['username'], $extra_time['msg']);
         sendmessage($from_id, $textbotlang['users']['extraVolume']['serviceError'], null, 'HTML');
@@ -2777,20 +2730,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         }
         return;
     }
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price, output) VALUES (:id_user, :username, :value, :type, :time, :price, :output)");
-    $value = $data_for_database;
-    $dateacc = date('Y/m/d H:i:s');
-    $type = "extra_time_user";
-    $output = json_encode($extra_time);
-    $stmt->execute([
-        ':id_user' => $from_id,
-        ':username' => $nameloc['username'],
-        ':value' => $value,
-        ':type' => $type,
-        ':time' => $dateacc,
-        ':price' => $pricelasttime,
-        ':output' => $output,
-    ]);
+
     $keyboardextrafnished = json_encode([
         'inline_keyboard' => [
             [
@@ -4040,7 +3980,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['sell']['productNotFound'], null, 'HTML');
         return;
     }
-    cancelPendingGatewayOrders($from_id);
     if ($datain == "confirmandgetserviceDiscount") {
         $stmt = $pdo->prepare("SELECT * FROM discountsell WHERE (code_product = :code_product OR code_product = 'all') AND (code_panel = :code_panel OR code_panel = '/all') AND codeDiscount = :codeDiscount AND (agent = :agent OR agent = 'allusers') AND (type = 'all' OR type = 'buy')");
         $stmt->execute([
@@ -4092,22 +4031,30 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
     $discountApplied = $datain == "confirmandgetserviceDiscount" ? $partsdic[0] : null;
-    if ($discountApplied !== null && !consumeDiscountCode($discountApplied, $from_id)) {
-        sendmessage($from_id, $textbotlang['users']['Discount']['notAllowed'], null, 'HTML');
-        return;
+    $priceproduct = checkoutAmount($priceproduct);
+    if ($priceproduct === null) return;
+    $needsGateway = $priceproduct > $user['Balance'] && $user['agent'] !== "n2" && $priceproduct > 0;
+    $marzbandirectpay = config_get('shop', "statusdirectpabuy");
+    if (!$needsGateway || $marzbandirectpay !== 'offdirectbuy') {
+        cancelPendingGatewayOrders($from_id);
+        $discountcode ??= null;
+        $reserved = checkoutTransaction(function ($pdo) use ($discountApplied,$discountcode,$from_id,$randomString,$username_ac,$date,$marzban_list_get,$info_product,$priceproduct,$userdate,$user,$needsGateway) {
+            if ($discountApplied !== null && !consumeDiscountCode($discountApplied,$from_id,$discountcode,'buy')) return false;
+            if (!$needsGateway && !deductBalance($user,$priceproduct)) return false;
+            $notifctions = json_encode(['volume'=>false, 'time'=>false]);
+            $Status = $needsGateway ? 'unpaid' : 'processing';
+            $stmt = $pdo->prepare("INSERT INTO invoice (id_user, id_invoice, username,time_sell, Service_location, name_product, price_product, Volume, Service_time,Status,note,refral,notifctions,discount_code) VALUES (?,  ?, ?, ?, ?, ?, ?,?,?,?,?,?,?,?)");
+            $stmt->execute([$from_id, $randomString, $username_ac, $date, $marzban_list_get['name_panel'], $info_product['name_product'], $priceproduct, $info_product['Volume_constraint'], $info_product['Service_time'], $Status, $userdate['nameconfig'] ?? null, $user['affiliates'], $notifctions, $discountApplied]);
+            return $stmt->rowCount()===1 && ($discountApplied===null || bindOrderDiscount('invoice',$randomString,$from_id,$discountApplied));
+        });
+        if (!$reserved) {
+            sendmessage($from_id,$textbotlang['users']['sell']['restartProcess'],null,'HTML');
+            return;
+        }
     }
-    $notifctions = json_encode(array(
-        'volume' => false,
-        'time' => false,
-    ));
-    $stmt = $pdo->prepare("INSERT IGNORE INTO invoice (id_user, id_invoice, username,time_sell, Service_location, name_product, price_product, Volume, Service_time,Status,note,refral,notifctions,discount_code) VALUES (?,  ?, ?, ?, ?, ?, ?,?,?,?,?,?,?,?)");
-    $Status = "unpaid";
-    $stmt->execute([$from_id, $randomString, $username_ac, $date, $marzban_list_get['name_panel'], $info_product['name_product'], $priceproduct, $info_product['Volume_constraint'], $info_product['Service_time'], $Status, $userdate['nameconfig'] ?? null, $user['affiliates'], $notifctions, $discountApplied]);
-    if ($priceproduct > $user['Balance'] && $user['agent'] != "n2" && intval($priceproduct) != 0) {
+    if ($needsGateway) {
         $marzbandirectpay = config_get('shop', "statusdirectpabuy");
         $Balance_prim = $priceproduct - $user['Balance'];
-        if ($Balance_prim <= 1)
-            $Balance_prim = 0;
         if ($marzbandirectpay == "offdirectbuy") {
             $minbalance = number_format(json_decode(config_get('pay', "minbalance"), true)[$user['agent']]);
             $maxbalance = number_format(json_decode(config_get('pay', "maxbalance"), true)[$user['agent']]);
@@ -4127,14 +4074,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             sendmessage($from_id, $textbotlang['users']['sell']['noCredit'], $step_payment, 'HTML');
             step('get_step_payment_buy', $from_id);
         }
-        return;
-    }
-    if (!deductBalance($user, $priceproduct)) {
-        if ($discountApplied !== null) {
-            releaseDiscountCode($discountApplied, $from_id);
-            $pdo->prepare("UPDATE invoice SET discount_code = NULL WHERE id_invoice = ?")->execute([$randomString]);
-        }
-        sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
         return;
     }
     Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['creating'], null);
@@ -4168,18 +4107,17 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         ]
     ];
     $dataoutput = $ManagePanel->createUser($marzban_list_get['name_panel'], $info_product['code_product'], $username_ac, $datac);
-    if (!isset($dataoutput['username']) || $dataoutput['username'] === null || $dataoutput['username'] === '') {
+    $delivery = mirzaDeliveryOutcome($dataoutput,$username_ac);
+    if ($delivery !== 'success') {
         $errorMessage = $dataoutput['msg'] ?? 'unknown error';
         if (is_array($errorMessage) || is_object($errorMessage)) {
             $errorMessage = json_encode($errorMessage, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         } else {
             $errorMessage = (string) $errorMessage;
         }
-        $dataoutput['msg'] = $errorMessage;
-        addBalance($from_id, $priceproduct);
-        if ($discountApplied !== null) {
-            releaseDiscountCode($discountApplied, $from_id);
-            $pdo->prepare("UPDATE invoice SET discount_code = NULL WHERE id_invoice = ?")->execute([$randomString]);
+        $dataoutput = ['msg'=>$errorMessage];
+        if (!finishWalletOrder('invoice',$randomString,$from_id,['status'=>false,'outcome_unknown'=>$delivery==='review'])) {
+            throw new RuntimeException('Purchase needs review');
         }
         sendmessage($from_id, $textbotlang['users']['sell']['errorConfig'], $keyboard, 'HTML');
         $texterros = sprintf($textbotlang['Admin']['reportgroup']['errorSubscriptionCreate'], $dataoutput['msg'], $from_id, $username, $marzban_list_get['name_panel']);
@@ -4194,7 +4132,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         step('home', $from_id);
         return;
     }
-    update("invoice", "Status", "active", "username", $username_ac);
+    if (!finishWalletOrder('invoice',$randomString,$from_id,['status'=>true])) throw new RuntimeException('Purchase completion needs review');
     $output_config_link = "";
     $config = "";
     $output_config_link = $marzban_list_get['sublink'] == "onsublink" ? $dataoutput['subscription_url'] : "";
@@ -4854,7 +4792,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
 } elseif (in_array($user['step'], ["get_step_payment", "get_step_payment_buy", "get_step_payment_service"]) && in_array($datain, ["cart_to_offline", "aqayepardakht", "zarinpal", "variza", "plisio", "nowpayment", "iranpay1", "iranpay2", "iranpay4", "iranpay3", "digitaltron", "startelegrams"])) {
     if ($user['step'] == "get_step_payment_buy") {
         $pending_order = select("invoice", "*", "id_invoice", $user['Processing_value_one'], "select");
-        if ($pending_order == false || $pending_order['Status'] != "unpaid") {
+        if ($pending_order == false || (string)$pending_order['id_user'] !== (string)$from_id || $pending_order['Status'] != "unpaid") {
             sendmessage($from_id, $textbotlang['users']['sell']['restartFromStart'], $keyboard, 'HTML');
             step('home', $from_id);
             return;
@@ -4862,7 +4800,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $user['Processing_value'] = $pending_order['payable_amount'];
     } elseif ($user['step'] == "get_step_payment_service") {
         $pending_order = select("service_other", "*", "id", $user['Processing_value_one'], "select");
-        if ($pending_order == false || $pending_order['status'] != "unpaid") {
+        if ($pending_order == false || (string)$pending_order['id_user'] !== (string)$from_id || $pending_order['status'] != "unpaid") {
             sendmessage($from_id, $textbotlang['users']['sell']['restartFromStart'], $keyboard, 'HTML');
             step('home', $from_id);
             return;
@@ -4912,8 +4850,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "cart to cart";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
-        linkPaymentToOrder($randomString, $user);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         deletemessage($from_id, $message_id);
         if ($setting['statuscopycart'] == "1") {
             $sendresidcart = json_encode([
@@ -4990,8 +4930,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "aqayepardakht";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['transid']]);
-        linkPaymentToOrder($randomString, $user);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['transid']], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5050,8 +4992,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "zarinpal";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['data']['authority']]);
-        linkPaymentToOrder($randomString, $user);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['data']['authority']], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5110,8 +5054,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "variza";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['slug'] ?? $randomString]);
-        linkPaymentToOrder($randomString, $user);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['slug'] ?? $randomString], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5165,7 +5111,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "plisio";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['txn_id']]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['txn_id']], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         if (isset($pay['message'])) {
             $text_error = $pay['message'];
             sendmessage($from_id, $textbotlang['users']['Balance']['errorLinkPayment'], $keyboard, 'HTML');
@@ -5181,7 +5130,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5232,7 +5180,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "nowpayment";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['id']]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, $pay['id']], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         if (!isset($pay['id'])) {
             $text_error = json_encode($pay);
             sendmessage($from_id, $textbotlang['users']['Balance']['errorLinkPayment'], $keyboard, 'HTML');
@@ -5248,7 +5199,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5298,7 +5248,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "Currency Rial 1";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $pay = createInvoiceiranpay1($user['Processing_value'], $randomString);
         if ($pay['status'] != "100") {
             $text_error = $pay['message'];
@@ -5315,7 +5268,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         update("payment_report", "dec_not_confirmed", $pay['Authority'], "id_order", $randomString);
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
@@ -5355,7 +5307,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "Currency Rial 2";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $payment = cubepay($randomString, $user['Processing_value'], $from_id);
         if (empty($payment['success'])) {
             $text_error = json_encode($payment);
@@ -5372,7 +5327,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5431,7 +5385,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         // itself to instead of being told it does not exist.
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $Payment_Method = "AbanGateway";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], "Unpaid", $Payment_Method]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], "Unpaid", $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
 
         $pay = createPayiranpay4($user['Processing_value'], $randomString, $from_id);
         if (empty($pay['success']) || empty($pay['payment_link'])) {
@@ -5449,7 +5406,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
 
         $pricetoman = number_format($user['Processing_value'], 0);
         $paymentkeyboard = json_encode([
@@ -5502,7 +5458,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "Currency Rial 3";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $paylink = createInvoice($trxprice);
         if (!$paylink['success']) {
             $text_error = $paylink['message'];
@@ -5519,7 +5478,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         update("payment_report", "dec_not_confirmed", $paylink['data']['id'], "id_order", $randomString);
         $pricetoman = number_format($user['Processing_value'], 0);
         $paymentkeyboard = json_encode([
@@ -5574,8 +5532,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "arze digital offline";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
-        linkPaymentToOrder($randomString, $user);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $affilnecurrency = config_get('pay', "walletaddress");
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
@@ -5607,9 +5567,10 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             return;
         }
         $usd = $rates['USD'];
-        $usdprice = round($user['Processing_value'] / $usd, 2);
+        if (!is_numeric($usd) || $usd<=0) return;
         $starAmount = $usd * 0.016;
         $starAmount = intval($user['Processing_value'] / $starAmount);
+        if ($starAmount<1) return;
         $mainbalance = config_get('pay', "minbalancestar");
         $maxbalance = config_get('pay', "maxbalancestar");
         if ($user['Processing_value'] < $mainbalance || $user['Processing_value'] > $maxbalance) {
@@ -5622,10 +5583,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['Balance']['linkpayments'], $keyboard, 'HTML');
         $dateacc = date('Y/m/d H:i:s');
         $randomString = bin2hex(random_bytes(5));
-        $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method) VALUES (?,?,?,?,?,?)");
+        $stmt = $pdo->prepare("INSERT INTO payment_report (id_user,id_order,time,price,payment_Status,Payment_Method,dec_not_confirmed) VALUES (?,?,?,?,?,?,?)");
         $payment_Status = "Unpaid";
         $Payment_Method = "Star Telegram";
-        $stmt->execute([$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method]);
+        if (!savePaymentAttempt($stmt, [$from_id, $randomString, $dateacc, $user['Processing_value'], $payment_Status, $Payment_Method, json_encode(['stars'=>$starAmount])], $user)) {
+            sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
+            return;
+        }
         $affilnecurrency = config_get('pay', "walletaddress");
         $straCreateLink = telegram('createInvoiceLink', [
             'title' => "Buy for Price {$user['Processing_value']}",
@@ -5654,7 +5618,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             return;
         }
-        linkPaymentToOrder($randomString, $user);
         $paymentkeyboard = json_encode([
             'inline_keyboard' => [
                 [
@@ -5703,6 +5666,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['Balance']['transactionExpired'], null, 'HTML');
         return;
     }
+    if ($payemntcheck['payment_Status'] !== 'Unpaid' || $payemntcheck['Payment_Method'] !== 'cart to cart') return;
     deletemessage($from_id, $message_id);
     sendmessage($from_id, $textbotlang['users']['Balance']['askReceiptImage'], $backuser, 'HTML');
     step('cart_to_cart_user', $from_id);
@@ -5720,6 +5684,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['Balance']['transactionExpired'], null, 'HTML');
         return;
     }
+    if ($payemntcheck['payment_Status'] !== 'Unpaid' || $payemntcheck['Payment_Method'] !== 'arze digital offline') return;
     deletemessage($from_id, $message_id);
     sendmessage($from_id, $textbotlang['users']['Balance']['askReceiptOrTron'], $backuser, 'HTML');
     step('getresidcurrency', $from_id);
@@ -5727,8 +5692,8 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
 } elseif ($user['step'] == "getresidcurrency") {
     $format_balance = number_format($user['Balance'], 0);
     step('home', $from_id);
-    $PaymentReport = select("payment_report", "*", "id_order", $user['Processing_value'], "select");
-    $Paymentusercount = select("payment_report", "*", "id_user", $PaymentReport['id_user'], "count");
+    $PaymentReport = checkoutReceipt($user['Processing_value'],$from_id,'arze digital offline',trim(($text ?? "") . " " . ($caption ?? "")));
+    $Paymentusercount = select("payment_report", "*", "id_user", $from_id, "count");
     if ($PaymentReport == false) {
         sendmessage($from_id, $textbotlang['users']['Balance']['restartPurchaseOrPay'], $keyboard, 'HTML');
         return;
@@ -5825,10 +5790,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     } else {
         sendmessage($from_id, $textbotlang['users']['Balance']['sendReceipt'], $keyboard, 'HTML');
     }
-    update("payment_report", "payment_Status", "waiting", "id_order", $PaymentReport['id_order']);
-    update("payment_report", "dec_not_confirmed", "$text $caption", "id_order", $PaymentReport['id_order']);
-    $dateacc = date('Y/m/d H:i:s');
-    update("payment_report", "at_updated", $dateacc, "id_order", $PaymentReport['id_order']);
 } elseif ($user['step'] == "cart_to_cart_user") {
     $format_balance = number_format($user['Balance'], 0);
     if (!$photo or isset($update['message']['media_group_id'])) {
@@ -5836,7 +5797,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     step('home', $from_id);
-    $PaymentReport = select("payment_report", "*", "id_order", $user['Processing_value']);
+    $PaymentReport = checkoutReceipt($user['Processing_value'],$from_id,'cart to cart',null);
     if ($PaymentReport == false) {
         sendmessage($from_id, $textbotlang['users']['infoFetchErrorRestart'], $keyboard, 'HTML');
         return;
@@ -5931,9 +5892,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         ]);
         sendmessage($id_admin, $textsendrasid, $Confirm_pay, 'HTML');
     }
-    update("payment_report", "payment_Status", "waiting", "id_order", $PaymentReport['id_order']);
-    $dateacc = date('Y/m/d H:i:s');
-    update("payment_report", "at_updated", $dateacc, "id_order", $PaymentReport['id_order']);
 } elseif ($datain == "Discount") {
     $bakinfos = json_encode([
         'inline_keyboard' => [
@@ -5964,26 +5922,14 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         step('home', $from_id);
         return;
     }
-    $stmt = $pdo->prepare("SELECT * FROM discount WHERE code = :code LIMIT 1");
-    $stmt->bindParam(':code', $text);
-    $stmt->execute();
-    $get_codesql = $stmt->fetch(PDO::FETCH_ASSOC);
-    $claim = $pdo->prepare("UPDATE discount SET limitused = COALESCE(CAST(limitused AS UNSIGNED), 0) + 1 WHERE code = ? AND COALESCE(CAST(limitused AS UNSIGNED), 0) < CAST(limituse AS UNSIGNED)");
-    $claim->execute([$text]);
-    clearSelectCache('discount');
-    if ($claim->rowCount() == 0) {
+    $get_codesql = checkoutGift($from_id,$text);
+    if (!$get_codesql) {
         sendmessage($from_id, $textbotlang['users']['Discount']['errorLimitDiscount'], $backuser, 'HTML');
         return;
     }
-    addBalance($from_id, $get_codesql['price']);
     step('home', $from_id);
     $text_balance_code = sprintf($textbotlang['users']['Discount']['giftcodesuccess'], $get_codesql['price']);
     sendmessage($from_id, $text_balance_code, $keyboard, 'HTML');
-    $stmt = $pdo->prepare("INSERT INTO giftcodeconsumed (id_user, code) VALUES (:id_user, :code)");
-    $stmt->execute([
-        ':id_user' => $from_id,
-        ':code' => $text,
-    ]);
     $text_report = sprintf($textbotlang['users']['Discount']['giftcodeused'], $username, $from_id, $text);
     if (strlen($setting['Channel_Report']) > 0) {
         telegram('sendmessage', [
@@ -6181,29 +6127,23 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $volumepricelast = $volume - $result;
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
-    savedata("save", "volume", 0);
-    if (!deductBalance($user, $volumepricelast)) {
-        sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
+    if (intval($extrapricevalue) <= 0) return;
+    $DataUserOut = $ManagePanel->DataUser($location, $usernamepanel);
+    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+        sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
-    $DataUserOut = $ManagePanel->DataUser($location, $usernamepanel);
     $data_limit = $DataUserOut['data_limit'] + (intval($volume) / intval($extrapricevalue) * pow(1024, 3));
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price) VALUES (:id_user, :username, :value, :type, :time, :price)");
-    $value = $data_limit;
-    $dateacc = date('Y/m/d H:i:s');
-    $type = "extra_not_user";
-    $stmt->execute([
-        ':id_user' => $from_id,
-        ':username' => $usernamepanel,
-        ':value' => $value,
-        ':type' => $type,
-        ':time' => $dateacc,
-        ':price' => $volumepricelast,
-    ]);
+    $data_for_database = (string)$data_limit;
     $data_limit_new = (intval($volume) / intval($extrapricevalue));
+    $extraOrder = reserveExtra($user,$usernamepanel,'extra_not_user',$data_for_database,$volumepricelast,$message_id);
+    if (!$extraOrder) {
+        sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
+        return;
+    }
     $extra_volume = $ManagePanel->extra_volume($usernamepanel, $marzban_list_get['code_panel'], $data_limit_new);
+    if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_volume)) throw new RuntimeException('Pending change needs review');
     if ($extra_volume['status'] == false) {
-        addBalance($from_id, $volumepricelast);
         $extra_volume['msg'] = json_encode($extra_volume['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraVolume2'], $location, $usernamepanel, $extra_volume['msg']);
         sendmessage($from_id, $textbotlang['users']['extraVolume']['serviceError'], null, 'HTML');
@@ -6858,13 +6798,14 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $prodcut['price_product'] = $prodcut['price_product'] - $result;
         sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
     }
-    if (!deductBalance($user, $prodcut['price_product'])) {
+    $renewalOrder = reserveRenewal($user,$usernamePanelExtends,$prodcut,$DataUserOut,$prodcut['price_product'],null,null,null,'extends_not_user');
+    if (!$renewalOrder) {
         sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
         return;
     }
     $extend = $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $usernamePanelExtends, $prodcut['code_product'], $marzban_list_get['code_panel']);
+    if (!finishWalletOrder('service_other',$renewalOrder,$from_id,$extend)) throw new RuntimeException('Pending renewal needs review');
     if ($extend['status'] == false) {
-        addBalance($from_id, $prodcut['price_product']);
         $extend['msg'] = json_encode($extend['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorRenewService2'], $marzban_list_get['name_panel'], $usernamePanelExtends, $extend['msg']);
         sendmessage($from_id, $textbotlang['users']['extend']['errorSupport'], null, 'HTML');
@@ -6878,25 +6819,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         }
         return;
     }
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username, value, type, time, price,output) VALUES (:id_user, :username, :value, :type, :time, :price,:output)");
-    $value = json_encode(array(
-        "volumebuy" => $prodcut['Volume_constraint'],
-        "Service_time" => $prodcut['Service_time'],
-        "oldvolume" => $DataUserOut['data_limit'],
-        "oldtime" => $DataUserOut['expire'],
-        'code_product' => $prodcut['code_product'],
-    ));
-    $dateacc = date('Y/m/d H:i:s');
-    $type = "extends_not_user";
-    $stmt->execute([
-        ':id_user' => $from_id,
-        ':username' => $usernamePanelExtends,
-        ':value' => $value,
-        ':type' => $type,
-        ':time' => $dateacc,
-        ':price' => $prodcut['price_product'],
-        ':output' => json_encode($extend)
-    ]);
     $prodcut['price_product'] = number_format($prodcut['price_product']);
     $balanceformatsell = number_format(select("user", "Balance", "id", $from_id, "select")['Balance'], 0);
     $textextend = sprintf($textbotlang['users']['extend']['success2'], $usernamePanelExtends, $prodcut['name_product'], $prodcut['price_product']);

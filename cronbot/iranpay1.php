@@ -11,23 +11,31 @@ $ManagePanel = new ManagePanel();
 $setting = config_all('setting');
 $paymentreports = config_get('topic', "paymentreport");
 $textbotlang = languagechange();
-$list_service = $pdo->prepare("SELECT * FROM payment_report WHERE payment_Status = 'Unpaid' AND Payment_Method = 'Currency Rial 3' ORDER BY RAND() LIMIT 10");
+$list_service = $pdo->prepare("SELECT * FROM payment_report WHERE payment_Status = 'Unpaid' AND Payment_Method = 'Currency Rial 3'
+    AND (bottype IS NULL OR bottype = '') AND dec_not_confirmed IS NOT NULL AND dec_not_confirmed <> ''
+    ORDER BY RAND() LIMIT 10");
 $list_service->execute();
 while ($Payment_report = ($list_service)->fetch(PDO::FETCH_ASSOC)) {
-    $StatusPayment = verifpay($Payment_report['dec_not_confirmed']);
-    if (!is_string($StatusPayment))
+    $verified = mirzaGatewayOrder('Currency Rial 3', $Payment_report['dec_not_confirmed'], true);
+    if (!$verified || $verified['id'] !== $Payment_report['id']) {
         continue;
-    $StatusPayment = json_decode($StatusPayment, true);
-    if (!is_array($StatusPayment))
+    }
+    $raw = verifpay($Payment_report['dec_not_confirmed']);
+    $status = is_string($raw) ? json_decode($raw, true) : null;
+    if (!in_array($status['success'] ?? null, [true, 1, '1'], true)
+        || ($status['data']['status'] ?? null) !== 'approved'
+        || (isset($status['data']['id']) && (string) $status['data']['id'] !== (string) $Payment_report['dec_not_confirmed'])) {
         continue;
-    if (!$StatusPayment['success'])
+    }
+    try {
+        if (!claimPaymentPaid($Payment_report['id_order'], 'Currency Rial 3', $Payment_report['id_user'], verified: $Payment_report)
+            || !DirectPayment($Payment_report['id_order'], __DIR__ . '/../images.jpg')) {
+            continue;
+        }
+    } catch (Throwable $error) {
+        error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
         continue;
-    if ($StatusPayment['data']['status'] != "approved")
-        continue;
-    if (!claimPaymentPaid($Payment_report['id_order']))
-        continue;
-    update("payment_report", "dec_not_confirmed", json_encode($StatusPayment['data']), "id_order", $Payment_report['id_order']);
-    DirectPayment($Payment_report['id_order']);
+    }
     $pricecashback = config_get('pay', "chashbackiranpay1");
     $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
     if ($pricecashback != "0") {
@@ -45,5 +53,5 @@ while ($Payment_report = ($list_service)->fetch(PDO::FETCH_ASSOC)) {
             'parse_mode' => "HTML"
         ]);
     }
-    update("payment_report", "dec_not_confirmed", json_encode($StatusPayment), "id_order", $Payment_report['id_order']);
+    mirzaRecordGatewayResult($Payment_report, $status);
 }

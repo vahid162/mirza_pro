@@ -25,8 +25,7 @@ eval(substr($source, strpos($source, 'class ManagePanel')));
 $source = file_get_contents($root . '/function.php');
 eval(segment($source, 'function invoiceBelongsToUser(', 'function decodeRenewalConfirmation('));
 // PDO binds positional parameters as text. SQLite needs an explicit numeric comparison.
-eval(str_replace('Balance - ? >= ?', 'Balance - ? >= CAST(? AS INTEGER)',
-    segment($source, 'function deductBalance(', 'function addBalance(')));
+eval(segment($source, 'function deductBalance(', 'function addBalance('));
 $index = file_get_contents($root . '/index.php');
 $handlers = 'if (false) {' . segment($index, "} elseif (preg_match('/changelink_", "} elseif (preg_match('/Extra_volume_")
     . segment($index, "} elseif (preg_match('/^changeloc_", "} elseif (preg_match('/disorder-") . '}';

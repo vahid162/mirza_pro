@@ -12,18 +12,23 @@ $setting = config_all('setting');
 $paymentreports = config_get('topic', "paymentreport");
 $textbotlang = languagechange();
 $data = json_decode(file_get_contents("php://input"), true);
-if (isset($data['payment_status']) && $data['payment_status'] == "finished") {
+if (($data['payment_status'] ?? null) === 'finished' && is_scalar($data['payment_id'] ?? null)
+    && ctype_digit((string) $data['payment_id'])) {
     $pay = StatusPayment($data['payment_id']);
-    if ($pay['payment_status'] != "finished")
+    if (($pay['payment_status'] ?? null) !== 'finished'
+        || !is_scalar($pay['payment_id'] ?? null) || (string) $pay['payment_id'] !== (string) $data['payment_id']
+        || !is_string($pay['order_id'] ?? null)) {
         return;
-    $Payment_report = select("payment_report", "*", "id_order", (string) ($pay['order_id'] ?? ''), "select");
-    if ($Payment_report && $Payment_report['Payment_Method'] === "nowpayment" && (string) $Payment_report['dec_not_confirmed'] === (string) ($pay['invoice_id'] ?? '')) {
-        if (!claimPaymentPaid($Payment_report['id_order']))
-            return;
+    }
+    $Payment_report = mirzaGatewayOrder('nowpayment', $pay['invoice_id'] ?? null, true);
+    if ($Payment_report && $Payment_report['id_order'] === $pay['order_id']) {
         try {
-            DirectPayment($Payment_report['id_order'], "../images.jpg");
-        } catch (Throwable $directPaymentError) {
-            error_log("DirectPayment failed for order {$Payment_report['id_order']}: " . $directPaymentError->getMessage());
+            if (!claimPaymentPaid($pay['order_id'], 'nowpayment', $Payment_report['id_user'], verified: $Payment_report)
+                || !DirectPayment($pay['order_id'], __DIR__ . '/../images.jpg')) {
+                return;
+            }
+        } catch (Throwable $error) {
+            error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
             return;
         }
         $pricecashback = config_get('pay', "cashbacknowpayment");
@@ -35,7 +40,7 @@ if (isset($data['payment_status']) && $data['payment_status'] == "finished") {
             $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
             sendmessage($Balance_id['id'], $text_report, null, 'HTML');
         }
-        $text_reportpayment = sprintf($textbotlang['paymentGateway']['reportNowpayment'], $Balance_id['username'], $Balance_id['id'], $Payment_report['price'], $pay['actually_paid']);
+        $text_reportpayment = sprintf($textbotlang['paymentGateway']['reportNowpayment'], $Balance_id['username'], $Balance_id['id'], $Payment_report['price'], $pay['actually_paid'] ?? '');
         if (strlen($setting['Channel_Report']) > 0) {
             telegram('sendmessage', [
                 'chat_id' => $setting['Channel_Report'],

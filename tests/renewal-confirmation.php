@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/../db/checkouts.php';
 
 // Reuse the real pre-billing callback with isolated lookups and outbound edges, never config.php.
 function renewalSourceFunction(string $source, string $name): string
@@ -202,7 +203,7 @@ $tests = [
         $reject(['Processing_value' => json_encode($custom)], ['panel' => [...$base['panel'], 'pricecustomvolume' => '{"f":1e308}']] + $context);
     },
     'discount confirmation requires its own saved discount context' => static function () use ($reject, $valid): void {
-        foreach (['0', '', 'dis_', 'wrong_TEST', null, 123, []] as $context) {
+        foreach (['0', '', 'dis_MISSING', 'dis_', 'wrong_TEST', null, 123, []] as $context) {
             $reject(['Processing_value' => json_encode($valid), 'Processing_value_four' => $context], [], 'confirmserdiscount');
         }
     },

@@ -10,8 +10,11 @@ require_once __DIR__ . '/../panels.php';
 require __DIR__ . '/../vendor/autoload.php';
 
 $ManagePanel = new ManagePanel();
+$textbotlang = languagechange();
 $data = json_decode(file_get_contents("php://input"), true);
-if (!is_array($data) || !isset($data['hashid'], $data['authority'], $data['status'])) {
+if (!is_array($data) || !is_string($data['hashid'] ?? null)
+    || (!is_string($data['authority'] ?? null) && !is_int($data['authority'] ?? null))
+    || !isset($data['status'])) {
     http_response_code(400);
     exit('invalid request');
 }
@@ -20,8 +23,8 @@ $authority = $data['authority'];
 $StatusPayment = $data['status'];
 $setting = config_all('setting');
 $PaySetting = config_get('pay', "marchent_floypay");
-$Payment_reports = select("payment_report", "*", "id_order", $hashid, "select");
-if (!is_array($Payment_reports) || $Payment_reports['Payment_Method'] !== "Currency Rial 1") {
+$Payment_reports = mirzaGatewayOrder('Currency Rial 1', $authority, true);
+if (!is_array($Payment_reports) || (string) $Payment_reports['id_order'] !== $hashid) {
     http_response_code(404);
     exit('order not found');
 }
@@ -33,7 +36,7 @@ $price = $Payment_reports['price'];
 // verify Transaction
 $dec_payment_status = "";
 $payment_status = "";
-if ($StatusPayment == 100) {
+if (in_array($StatusPayment, [100, '100'], true)) {
     $curl = curl_init();
     $data = [
         "ApiKey" => $PaySetting,
@@ -57,16 +60,19 @@ if ($StatusPayment == 100) {
     ));
     $response = curl_exec($curl);
     $response = json_decode($response, true);
-    if (!empty($response['status']) && $response['status'] == 100) {
-        $payment_status = $textbotlang['paymentGateway']['statusSuccess'];
-        $dec_payment_status = $textbotlang['paymentGateway']['descThanks'];
-        $Payment_report = select("payment_report", "*", "id_order", $invoice_id, "select");
-        if (claimPaymentPaid($invoice_id)) {
-            $textbotlang = languagechange();
+    if (curl_getinfo($curl, CURLINFO_HTTP_CODE) === 200
+        && in_array($response['status'] ?? null, [100, '100'], true)) {
+        $Payment_report = $Payment_reports;
+        if ($Payment_report['payment_Status'] !== 'paid') {
             try {
-                DirectPayment($invoice_id, "../images.jpg");
-            } catch (Throwable $directPaymentError) {
-                error_log("DirectPayment failed for order {$invoice_id}: " . $directPaymentError->getMessage());
+                if (!claimPaymentPaid($invoice_id, 'Currency Rial 1', $Payment_report['id_user'], verified: $Payment_report)
+                    || !DirectPayment($invoice_id, __DIR__ . '/../images.jpg')) {
+                    http_response_code(202);
+                    exit('وضعیت پرداخت و تحویل را در ربات یا از پشتیبانی پیگیری کنید.');
+                }
+            } catch (Throwable $error) {
+                error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
+                http_response_code(500);
                 return;
             }
             $pricecashback = config_get('pay', "chashbackiranpay1");
@@ -90,6 +96,8 @@ if ($StatusPayment == 100) {
                 ]);
             }
         }
+        $payment_status = $textbotlang['paymentGateway']['statusSuccess'];
+        $dec_payment_status = $textbotlang['paymentGateway']['descThanks'];
     } else {
         $payment_status = $textbotlang['paymentGateway']['statusFailed'];
         $dec_payment_status = "";

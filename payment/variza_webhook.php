@@ -67,24 +67,17 @@ if (($data['event'] ?? '') !== 'payment.paid') {
     variza_webhook_respond(200, 'ignored');
 }
 
-$slug = (string) ($data['slug'] ?? '');
-$amount = (int) ($data['amount'] ?? 0);
+$slug = is_string($data['slug'] ?? null) ? trim($data['slug']) : '';
+$amount = mirzaSettlementAmount($data['amount'] ?? null);
 // attempt_code available as $data['attempt_code'] for audit if needed
 
 if ($slug === '') {
     variza_webhook_respond(400, 'missing slug');
 }
 
-// Variza stores slug in dec_not_confirmed (like zarinpal Authority).
-$stmt = $pdo->prepare("SELECT * FROM payment_report WHERE dec_not_confirmed = ? AND Payment_Method = 'variza' LIMIT 1");
-$stmt->execute([$slug]);
-$payment = $stmt->fetch(PDO::FETCH_ASSOC);
+$payment = mirzaGatewayOrder('variza', $slug, true);
 if (!$payment) {
-    // Fallback: some installs may have slug in id_invoice; try there too.
-    $payment = select("payment_report", "*", "id_invoice", $slug, "select");
-}
-if (!$payment) {
-    error_log("variza webhook: unknown slug {$slug}");
+    error_log('[payment] Variza reference missing or ambiguous');
     variza_webhook_respond(404, 'order not found');
 }
 
@@ -95,22 +88,20 @@ if ($payment['payment_Status'] === 'paid') {
 
 // Amount check — both in Toman, do not credit if gateway reports less than billed.
 $billed = (int) $payment['price'];
-if ($amount < $billed) {
-    error_log("variza webhook: amount mismatch for {$slug}: billed {$billed}, got {$amount}");
+if (!$amount || $amount < $billed) {
+    error_log('[payment] Variza amount mismatch');
     variza_webhook_respond(400, 'amount mismatch');
 }
 
 $order_id = $payment['id_order'];
 
-// One credit per order, whatever the path.
-if (!claimPaymentPaid($order_id)) {
-    variza_webhook_respond(200, 'already claimed');
-}
-
 try {
-    DirectPayment($order_id, __DIR__ . "/../images.jpg");
-} catch (Throwable $e) {
-    error_log("variza webhook: DirectPayment failed for {$order_id}: " . $e->getMessage());
+    if (!claimPaymentPaid($order_id, 'variza', $payment['id_user'], verified: $payment)
+        || !DirectPayment($order_id, __DIR__ . '/../images.jpg')) {
+        variza_webhook_respond(202, 'review');
+    }
+} catch (Throwable $error) {
+    error_log('[payment] Delivery exception for payment_report row ' . (int) $payment['id']);
     variza_webhook_respond(500, 'delivery failed');
 }
 

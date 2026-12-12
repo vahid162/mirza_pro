@@ -34,6 +34,7 @@ function cubepay_emit($state, $texts = null, $orderId = null, $price = null, $la
     $map = [
         'success' => ['✓', '#2ecc71', $pick('resultSuccessTitle', 'Payment completed'), $pick('resultSuccessText', '')],
         'already' => ['✓', '#2ecc71', $pick('resultAlreadyTitle', 'Already confirmed'), $pick('resultAlreadyText', '')],
+        'pending' => ['⏱', '#e67e22', 'Payment requires review', 'Check your order in the bot or contact support.'],
         'failed' => ['✕', '#e74c3c', $pick('resultFailedTitle', 'Payment was not confirmed'), $pick('resultFailedText', '')],
         'expired' => ['⏱', '#e67e22', $pick('resultExpiredTitle', 'This payment has expired'), $pick('resultExpiredText', '')],
         'notfound' => ['?', '#e67e22', $pick('resultNotFoundTitle', 'Transaction not found'), $pick('resultNotFoundText', '')],
@@ -92,6 +93,12 @@ $rawInput = file_get_contents('php://input');
 $jsonInput = $rawInput ? json_decode($rawInput, true) : null;
 $jsonInput = is_array($jsonInput) ? $jsonInput : [];
 
+foreach (['order_id', 'sig', 'status', 'amount', 'amount_toman', 'authority'] as $field) {
+    if (!is_scalar($jsonInput[$field] ?? $_REQUEST[$field] ?? '')) {
+        cubepay_emit('failed');
+        return;
+    }
+}
 $callback_order_id = (string) ($jsonInput['order_id'] ?? ($_REQUEST['order_id'] ?? ''));
 $callback_sig = (string) ($jsonInput['sig'] ?? ($_REQUEST['sig'] ?? ''));
 $callback_status = (string) ($jsonInput['status'] ?? ($_REQUEST['status'] ?? ''));
@@ -101,7 +108,7 @@ $isSignedCallback = ($callback_sig !== '' && $callback_order_id !== '');
 $authority = htmlspecialchars($jsonInput['authority'] ?? ($_REQUEST['authority'] ?? ''), ENT_QUOTES, 'UTF-8');
 $data_order_id = htmlspecialchars($callback_order_id, ENT_QUOTES, 'UTF-8');
 
-$Payment_report = select("payment_report", "*", "id_order", $data_order_id, "select");
+$Payment_report = mirzaGatewayOrder('Currency Rial 2', $data_order_id);
 if (!$Payment_report) {
     cubepay_emit('notfound', languagechange(dirname(__DIR__)), $data_order_id, null);
     return;
@@ -137,10 +144,11 @@ if ($isSignedCallback) {
     );
     $signatureValid = hash_equals($expected_sig, $callback_sig);
     if (!$signatureValid) {
-        error_log("CubePay: invalid callback signature for order {$data_order_id}");
+        error_log('[payment] Invalid CubePay signature');
     }
     $paymentAccepted = $signatureValid
         && $callback_status === 'paid'
+        && is_numeric($callback_amount)
         && (float) $callback_amount >= (float) $price;
     $response = [
         'order_id' => $callback_order_id,
@@ -164,12 +172,13 @@ if ($isSignedCallback) {
 
     $amount_rial = intval($price) * 10;
     $isVerifiedForThisOrder = is_array($response)
-        && isset($response['order_id'], $response['amount'])
+        && is_scalar($response['order_id'] ?? null) && is_numeric($response['amount'] ?? null)
         && (string) $response['order_id'] === (string) $data_order_id
         && intval($response['amount']) >= $amount_rial;
 
-    $paymentAccepted = (($httpCode == 200 && !empty($response['success'])) || $httpCode == 409)
-        && $isVerifiedForThisOrder;
+    $paymentAccepted = $isVerifiedForThisOrder
+        && (($httpCode === 200 && in_array($response['success'] ?? null, [true, 1, '1'], true))
+            || ($httpCode === 409 && ($response['status'] ?? '') === 'paid'));
 }
 
 if (!$paymentAccepted) {
@@ -177,16 +186,19 @@ if (!$paymentAccepted) {
     return;
 }
 
-cubepay_emit('success', $page_texts, $data_order_id, $price, $page_lang);
-if (!claimPaymentPaid($Payment_report['id_order']))
-    return;
 $textbotlang = languagechange();
 try {
-    DirectPayment($data_order_id, "../images.jpg");
-} catch (Throwable $directPaymentError) {
-    error_log("DirectPayment failed for order {$data_order_id}: " . $directPaymentError->getMessage());
+    if (!claimPaymentPaid($data_order_id, 'Currency Rial 2', $Payment_report['id_user'], verified: $Payment_report)
+        || !DirectPayment($data_order_id, __DIR__ . '/../images.jpg')) {
+        cubepay_emit('pending', $page_texts, $data_order_id, $price, $page_lang);
+        return;
+    }
+} catch (Throwable $error) {
+    error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
+    cubepay_emit('pending', $page_texts, $data_order_id, $price, $page_lang);
     return;
 }
+cubepay_emit('success', $page_texts, $data_order_id, $price, $page_lang);
 $pricecashback = config_get('pay', "chashbackiranpay2");
 $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
 if ($pricecashback != "0") {
@@ -198,11 +210,7 @@ if ($pricecashback != "0") {
 }
 $paymentreports = config_get('topic', "paymentreport");
 $text_reportpayment = sprintf($textbotlang['paymentGateway']['reportTronado'], $Balance_id['username'], $Balance_id['id'], $price);
-$database = json_encode($response);
-$statement = $pdo->prepare("UPDATE payment_report SET dec_not_confirmed = :dec_not_confirmed WHERE id_order = :id_order");
-$statement->bindValue(':dec_not_confirmed', $database);
-$statement->bindValue(':id_order', $Payment_report['id_order']);
-$statement->execute();
+mirzaRecordGatewayResult($Payment_report, $response);
 if (strlen($setting['Channel_Report']) > 0) {
     telegram('sendmessage', [
         'chat_id' => $setting['Channel_Report'],

@@ -209,6 +209,24 @@ class ManagePanel
             return $result;
         }
     }
+    private function finishServiceChange($result, $panel, $invoice, $flags, bool $reset)
+    {
+        if (!is_array($result)) return ['status'=>false, 'outcome_unknown'=>true, 'msg'=>'Invalid response'];
+        if (!in_array($result['status'] ?? null, [true,'successful'], true) || !empty($result['outcome_unknown'])) {
+            $result['outcome_unknown'] = $reset || !empty($result['outcome_unknown']) || !isset($result['status']);
+            $result['status'] = false;
+            $result['msg'] ??= 'Service change unsuccessful';
+            return $result;
+        }
+        $result['status'] = true;
+        if (!$invoice) return $result;
+        global $pdo;
+        $info = $panel['type']==='WGDashboard' ? '' : ',user_info=NULL';
+        $s = $pdo->prepare("UPDATE invoice SET notifctions=?,uuid=NULL,Status='active'$info WHERE id_invoice=? AND username=? AND Service_location=?");
+        $s->execute([$flags,$invoice['id_invoice'],$invoice['username'],$panel['name_panel']]);
+        clearSelectCache('invoice');
+        return $result;
+    }
     function extend($Method_extend, $new_limit, $time_day, $username, $code_product, $name_panel)
     {
         $panel = select("marzban_panel", "*", "code_panel", $name_panel, "select");
@@ -216,7 +234,7 @@ class ManagePanel
         $invoice = select("invoice", "*", "username", $username, "select");
         if ($code_product == "custom_volume")
             $product = true;
-        if ($panel == false || $product == false) {
+        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false || $product == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
@@ -233,7 +251,6 @@ class ManagePanel
             'volume' => false,
             'time' => false,
         ));
-        update("invoice", "notifctions", $notifctions, 'id_invoice', $invoice['id_invoice']);
         $data_limit_old = $data_user['data_limit'];
         $time_old = $data_user['expire'];
         $time_old_raw = $time_old; // real expiry, before it is clamped to "now" below
@@ -246,12 +263,7 @@ class ManagePanel
         //inboud and proxies 
         $inbound_id = isset($panel['inboundid']) ? $panel['inboundid'] : 1;
         $inbounds = is_string($panel['inbounds']) ? json_decode($panel['inbounds']) : "{}";
-        $inbounds = $product['inbounds'] != null ? json_decode($product['inbounds']) : $inbounds;
-        if ($panel['type'] != "WGDashboard") {
-            update("invoice", 'user_info', null, "username", $username);
-        }
-        update("invoice", 'uuid', null, "username", $username);
-        update("invoice", 'Status', "active", "username", $username);
+        $inbounds = isset($product['inbounds']) ? json_decode($product['inbounds']) : $inbounds;
         $Method_extend = extendMethodKey($Method_extend);
         if ($Method_extend == "smartRenew") {
             // Renewed before the period ended: carry over the remaining volume and time.
@@ -264,7 +276,8 @@ class ManagePanel
             if ($reset['status'] == false) {
                 return array(
                     'status' => false,
-                    'msg' => 'error reset : ' . $reset['msg']
+                    'outcome_unknown' => !empty($reset['outcome_unknown']),
+                    'msg' => $reset['msg'] ?? 'reset failed'
                 );
             }
         } elseif ($Method_extend == "addTimeVolumeNextMonth") {
@@ -277,7 +290,8 @@ class ManagePanel
             if ($reset['status'] == false) {
                 return array(
                     'status' => false,
-                    'msg' => 'error reset : ' . $reset['msg']
+                    'outcome_unknown' => !empty($reset['outcome_unknown']),
+                    'msg' => $reset['msg'] ?? 'reset failed'
                 );
             }
             $time_new = $time_new_add;
@@ -286,7 +300,8 @@ class ManagePanel
             if ($reset['status'] == false) {
                 return array(
                     'status' => false,
-                    'msg' => 'error reset : ' . $reset['msg']
+                    'outcome_unknown' => !empty($reset['outcome_unknown']),
+                    'msg' => $reset['msg'] ?? 'reset failed'
                 );
             }
             $time_new = $time_new_add;
@@ -299,22 +314,15 @@ class ManagePanel
         }
         $driver = PanelRegistry::driver($panel['type'], $this);
         if ($driver !== null && ($result = $driver->extendService(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
-            return $result;
+            return $this->finishServiceChange($result, $panel, $invoice, $notifctions, isset($reset));
         }
-        $extend = $this->Modifyuser($username, $panel['name_panel'], $data);
-        if ($extend['status'] == false) {
-            return array(
-                'status' => false,
-                'msg' => $extend['msg']
-            );
-        }
-        return $extend;
+        return ['status'=>false, 'msg'=>'Unsupported service operation', 'outcome_unknown'=>isset($reset)];
     }
     function extra_volume($username_account, $code_panel, $limit_volume_new)
     {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if ($panel == false) {
+        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
@@ -323,9 +331,8 @@ class ManagePanel
         $notif_value = json_decode($invoice['notifctions'], true);
         $notifctions = json_encode(array(
             'volume' => false,
-            'time' => $notif_value['time'],
+            'time' => $notif_value['time'] ?? false,
         ));
-        update("invoice", "notifctions", $notifctions, 'id_invoice', $invoice['id_invoice']);
         $user_info = $this->DataUser($panel['name_panel'], $username_account);
         if ($user_info['status'] == "Unsuccessful") {
             return array(
@@ -337,29 +344,17 @@ class ManagePanel
         $new_limit = $limit_volume_new == 0 ? 0 : ($limit_volume_new * pow(1024, 3)) + $old_limit_volume;
         $inbound_id = isset($panel['inboundid']) ? $panel['inboundid'] : 1;
         $inbounds = is_string($panel['inbounds']) ? json_decode($panel['inbounds']) : "{}";
-        if ($panel['type'] != "WGDashboard") {
-            update("invoice", 'user_info', null, "username", $username_account);
-        }
-        update("invoice", 'uuid', null, "username", $username_account);
-        update("invoice", 'Status', "active", "username", $username_account);
         $driver = PanelRegistry::driver($panel['type'], $this);
         if ($driver !== null && ($result = $driver->extraVolume(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
-            return $result;
+            return $this->finishServiceChange($result, $panel, $invoice, $notifctions, false);
         }
-        $extra_volume = $this->Modifyuser($username_account, $panel['name_panel'], $data);
-        if ($extra_volume['status'] == false) {
-            return array(
-                'status' => false,
-                'msg' => $extra_volume['msg']
-            );
-        }
-        return $extra_volume;
+        return ['status'=>false, 'msg'=>'Unsupported service operation', 'outcome_unknown'=>false];
     }
     function extra_time($username_account, $code_panel, $limit_time_new)
     {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if ($panel == false) {
+        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
@@ -367,10 +362,9 @@ class ManagePanel
         }
         $notif_value = json_decode($invoice['notifctions'], true);
         $notifctions = json_encode(array(
-            'volume' => $notif_value['volume'],
+            'volume' => $notif_value['volume'] ?? false,
             'time' => false,
         ));
-        update("invoice", "notifctions", $notifctions, 'id_invoice', $invoice['id_invoice']);
         $user_info = $this->DataUser($panel['name_panel'], $username_account);
         if ($user_info['status'] == "Unsuccessful") {
             return array(
@@ -383,23 +377,11 @@ class ManagePanel
         $new_limit = $limit_time_new == 0 ? 0 : $limit_time_new * 86400 + $old_limit_time;
         $inbound_id = isset($panel['inboundid']) ? $panel['inboundid'] : 1;
         $inbounds = is_string($panel['inbounds']) ? json_decode($panel['inbounds']) : "{}";
-        if ($panel['type'] != "WGDashboard") {
-            update("invoice", 'user_info', null, "username", $username_account);
-        }
-        update("invoice", 'uuid', null, "username", $username_account);
-        update("invoice", 'Status', "active", "username", $username_account);
         $driver = PanelRegistry::driver($panel['type'], $this);
         if ($driver !== null && ($result = $driver->extraTime(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
-            return $result;
+            return $this->finishServiceChange($result, $panel, $invoice, $notifctions, false);
         }
-        $extra_time = $this->Modifyuser($username_account, $panel['name_panel'], $data);
-        if ($extra_time['status'] == false) {
-            return array(
-                'status' => false,
-                'msg' => $extra_time['msg']
-            );
-        }
-        return $extra_time;
+        return ['status'=>false, 'msg'=>'Unsupported service operation', 'outcome_unknown'=>false];
     }
 }
 

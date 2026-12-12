@@ -12,7 +12,8 @@ require __DIR__ . '/../vendor/autoload.php';
 
 $textbotlang = languagechange();
 
-$order_id = trim((string) ($_GET['order'] ?? $_GET['order_id'] ?? ''));
+$order_id = $_GET['order'] ?? $_GET['order_id'] ?? '';
+$order_id = is_string($order_id) ? trim($order_id) : '';
 
 function variza_finish(bool $ok, string $title, string $detail): never
 {
@@ -38,7 +39,7 @@ if ($order_id === '') {
     variza_finish(false, $failedTitle, 'شناسه سفارش ارسال نشد.');
 }
 
-$payment = select("payment_report", "*", "id_order", $order_id, "select");
+$payment = mirzaGatewayOrder('variza', $order_id);
 if (!$payment) {
     variza_finish(false, $failedTitle, 'این سفارش پیدا نشد.');
 }
@@ -47,8 +48,8 @@ if ($payment['payment_Status'] === 'paid') {
     variza_finish(true, $successTitle, 'پرداخت شما با موفقیت تایید شد.');
 }
 
-if ($payment['Payment_Method'] !== 'variza') {
-    variza_finish(false, $failedTitle, 'این سفارش مربوط به واریزا نیست.');
+if ($payment['payment_Status'] !== 'Unpaid') {
+    variza_finish(false, 'نیاز به بررسی', 'وضعیت پرداخت و تحویل را در ربات یا از پشتیبانی پیگیری کنید.');
 }
 
 // Still Unpaid/waiting — SMS may not have arrived yet. The push to

@@ -10,16 +10,15 @@ require __DIR__ . '/../vendor/autoload.php';
 $ManagePanel = new ManagePanel();
 $setting = config_all('setting');
 $textbotlang = languagechange();
-$month_date_time_start = time() - 86400;
-$month_date_time_start = date('Y/m/d H:i:s',$month_date_time_start);
-$stmt = $pdo->prepare("SELECT * FROM payment_report WHERE time < :mp1 AND payment_Status = 'Unpaid'");
-$stmt->execute([':mp1' => $month_date_time_start]);
-
-$expireStmt = $pdo->prepare("UPDATE payment_report SET payment_Status = 'expire' WHERE id_order = ? AND payment_Status = 'Unpaid'");
+$cutoff = time() - 86400;
+$stmt = $pdo->prepare("SELECT id_order, id_user, Payment_Method, message_id FROM payment_report WHERE time < ? AND payment_Status = 'Unpaid' AND COALESCE(bottype, '') = ''");
+$stmt->execute([date('Y/m/d H:i:s', $cutoff)]);
 while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
-    $expireStmt->execute([$result['id_order']]);
-    if ($expireStmt->rowCount() === 0) {
+    if (!expirePendingPayment($result['id_order'], $result['id_user'], $result['Payment_Method'], 'Unpaid', 'expire', $cutoff)) {
         continue;
     }
-    deletemessage($result['id_user'], $result['message_id']);
+    if (!empty($result['message_id'])) {
+        deletemessage($result['id_user'], $result['message_id']);
+    }
 }
+expireAbandonedDiscountOrders($cutoff);

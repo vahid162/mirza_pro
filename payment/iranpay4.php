@@ -13,8 +13,10 @@ require __DIR__ . '/../vendor/autoload.php';
 $ManagePanel = new ManagePanel();
 $textbotlang = languagechange();
 
-$order_id = trim((string) ($_GET['order_id'] ?? $_POST['order_id'] ?? ''));
-$authority = trim((string) ($_GET['authority'] ?? $_POST['authority'] ?? ''));
+$order_id = $_GET['order_id'] ?? $_POST['order_id'] ?? '';
+$order_id = is_string($order_id) ? trim($order_id) : '';
+$authority = $_GET['authority'] ?? $_POST['authority'] ?? '';
+$authority = is_scalar($authority) ? trim((string) $authority) : '';
 
 function iranpay4_finish(bool $ok, string $title, string $detail): never
 {
@@ -39,7 +41,7 @@ if ($order_id === '') {
     iranpay4_finish(false, $failedTitle, 'شناسه سفارش ارسال نشد.');
 }
 
-$payment = select("payment_report", "*", "id_order", $order_id, "select");
+$payment = mirzaGatewayOrder('AbanGateway', $order_id);
 if (!$payment) {
     iranpay4_finish(false, $failedTitle, 'این سفارش پیدا نشد.');
 }
@@ -79,36 +81,29 @@ $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
 $response = is_string($result) ? json_decode($result, true) : null;
 
 $answeredForThisOrder = is_array($response)
-    && isset($response['order_id'], $response['amount'])
+    && is_scalar($response['order_id'] ?? null) && is_numeric($response['amount'] ?? null)
     && (string) $response['order_id'] === (string) $order_id
     && intval($response['amount']) >= $price;
 
 $accepted = $httpCode === 200
-    && !empty($response['success'])
+    && in_array($response['success'] ?? null, [true, 1, '1'], true)
     && $answeredForThisOrder;
 
 if (!$accepted) {
     iranpay4_finish(false, $failedTitle, 'پرداخت تایید نشد.');
 }
 
-if (!claimPaymentPaid($order_id)) {
-    iranpay4_finish(true, $successTitle, 'این پرداخت قبلاً تایید شده است.');
-}
-
 try {
-    DirectPayment($order_id, "../images.jpg");
+    if (!claimPaymentPaid($order_id, 'AbanGateway', $payment['id_user'], verified: $payment)
+        || !DirectPayment($order_id, __DIR__ . '/../images.jpg')) {
+        iranpay4_finish(false, 'نیاز به بررسی', 'وضعیت پرداخت و تحویل را در ربات یا از پشتیبانی پیگیری کنید.');
+    }
 } catch (Throwable $error) {
-    error_log("iranpay4: DirectPayment failed for {$order_id}: " . $error->getMessage());
-    iranpay4_finish(false, $failedTitle, 'پرداخت تایید شد ولی تحویل سرویس خطا داد. با پشتیبانی تماس بگیرید.');
+    error_log('[payment] Delivery exception for payment_report row ' . (int) $payment['id']);
+    iranpay4_finish(false, 'نیاز به بررسی', 'پرداخت تایید شد ولی تحویل سرویس خطا داد. با پشتیبانی تماس بگیرید.');
 }
 
-$statement = $pdo->prepare(
-    "UPDATE payment_report SET dec_not_confirmed = :answer WHERE id_order = :id_order"
-);
-$statement->bindValue(':answer', json_encode($response, JSON_UNESCAPED_UNICODE));
-$statement->bindValue(':id_order', $order_id);
-$statement->execute();
-
+mirzaRecordGatewayResult($payment, $response);
 $buyer = select("user", "*", "id", $payment['id_user'], "select");
 
 $cashback = intval(getPaySettingValue('chashbackiranpay4', '0'));

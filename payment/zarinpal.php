@@ -10,18 +10,17 @@ require_once __DIR__ . '/../panels.php';
 require __DIR__ . '/../vendor/autoload.php';
 
 $ManagePanel = new ManagePanel();
+$textbotlang = languagechange();
 
-$Authority = htmlspecialchars($_GET['Authority'] ?? '', ENT_QUOTES, 'UTF-8');
-$StatusPayment = htmlspecialchars($_GET['Status'] ?? '', ENT_QUOTES, 'UTF-8');
+$Authority = is_string($_GET['Authority'] ?? null) ? $_GET['Authority'] : '';
+$StatusPayment = is_string($_GET['Status'] ?? null) ? $_GET['Status'] : '';
 if ($Authority === '') {
     http_response_code(400);
     exit('invalid request');
 }
 $setting = config_all('setting');
 $PaySetting = config_get('pay', "merchant_zarinpal");
-$stmt = $pdo->prepare("SELECT * FROM payment_report WHERE dec_not_confirmed = ? AND Payment_Method = 'zarinpal' LIMIT 1");
-$stmt->execute([$Authority]);
-$Payment_reports = $stmt->fetch(PDO::FETCH_ASSOC);
+$Payment_reports = mirzaGatewayOrder('zarinpal', $Authority, true);
 if (!is_array($Payment_reports)) {
     http_response_code(404);
     exit('order not found');
@@ -60,42 +59,47 @@ curl_setopt($curl, CURLOPT_POSTFIELDS, json_encode([
 $response = curl_exec($curl);
 $response = json_decode($response,true);
 $payment_status = $textbotlang['paymentGateway']['zarinpalErrors'][$response['errors']['code'] ?? ''] ?? '';
- if(($response['data']['message'] ?? '') == "Verified" || ($response['data']['message'] ?? '') == "Paid"){
+if (curl_getinfo($curl, CURLINFO_HTTP_CODE) === 200
+    && in_array($response['data']['message'] ?? '', ['Verified', 'Paid'], true)) {
+    $Payment_report = $Payment_reports;
+    if ($Payment_report['payment_Status'] !== 'paid') {
+        try {
+            if (!claimPaymentPaid($invoice_id, 'zarinpal', $Payment_report['id_user'], verified: $Payment_report)
+                || !DirectPayment($invoice_id, __DIR__ . '/../images.jpg')) {
+                http_response_code(202);
+                exit('وضعیت پرداخت و تحویل را در ربات یا از پشتیبانی پیگیری کنید.');
+            }
+        } catch (Throwable $error) {
+            error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
+            http_response_code(500);
+            return;
+        }
+        $pricecashback = config_get('pay', "chashbackzarinpal");
+        $Balance_id = select("user","*","id",$Payment_report['id_user'],"select");
+        if($pricecashback != "0"){
+            $result = ($Payment_report['price'] * $pricecashback) / 100;
+            addBalance($Balance_id['id'], $result);
+            $pricecashback =  number_format($pricecashback);
+            $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
+            sendmessage($Balance_id['id'], $text_report, null, 'HTML');
+        }
+        $paymentreports = config_get('topic', "paymentreport");
+        $refcode = $response['data']['ref_id'] ?? '';
+        $cart_number = $response['data']['card_pan'] ?? '';
+        $price = number_format($price);
+    $text_report = sprintf($textbotlang['paymentGateway']['reportZarinpal'], $Payment_report['id_user'], $Balance_id['username'], $price, $refcode, $cart_number);
+        if (strlen($setting['Channel_Report']) > 0) {
+            telegram('sendmessage',[
+            'chat_id' => $setting['Channel_Report'],
+            'message_thread_id' => $paymentreports,
+            'text' => $text_report,
+            'parse_mode' => "HTML"
+            ]);
+        }
+    }
     $payment_status = $textbotlang['paymentGateway']['statusSuccess'];
     $dec_payment_status = $textbotlang['paymentGateway']['descThanks'];
-    $Payment_report = select("payment_report", "*", "id_order", $invoice_id,"select");
-    if(claimPaymentPaid($invoice_id)){
-    $textbotlang = languagechange();
-    try {
-        DirectPayment($invoice_id,"../images.jpg");
-    } catch (Throwable $directPaymentError) {
-        error_log("DirectPayment failed for order {$invoice_id}: " . $directPaymentError->getMessage());
-        return;
-    }
-    $pricecashback = config_get('pay', "chashbackzarinpal");
-    $Balance_id = select("user","*","id",$Payment_report['id_user'],"select");
-    if($pricecashback != "0"){
-        $result = ($Payment_report['price'] * $pricecashback) / 100;
-        addBalance($Balance_id['id'], $result);
-        $pricecashback =  number_format($pricecashback);
-        $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
-        sendmessage($Balance_id['id'], $text_report, null, 'HTML');
-    }
-    $paymentreports = config_get('topic', "paymentreport");
-    $refcode = $response['data']['ref_id'];
-    $cart_number = $response['data']['card_pan'];
-    $price = number_format($price);
-$text_report = sprintf($textbotlang['paymentGateway']['reportZarinpal'], $Payment_report['id_user'], $Balance_id['username'], $price, $refcode, $cart_number);
-    if (strlen($setting['Channel_Report']) > 0) {
-        telegram('sendmessage',[
-        'chat_id' => $setting['Channel_Report'],
-        'message_thread_id' => $paymentreports,
-        'text' => $text_report,
-        'parse_mode' => "HTML"
-        ]);
-    }
-}
-}else {
+} else {
         $payment_status = $textbotlang['paymentGateway']['zarinpalResultCodes'][$response['errors']['code'] ?? ''] ?? $textbotlang['paymentGateway']['statusFailed'];
      $dec_payment_status = "";
 }

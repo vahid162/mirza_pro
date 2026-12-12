@@ -2478,19 +2478,7 @@ Current amount: %s',
                         'btnFinancial' => '💰 Financial report',
                         'btnBackup' => '🤖 Bot backup ',
                         'btnOptimize' => '🗑 Optimize bot',
-                        'optimizeWarning' => '❌❌❌❌❌❌❌ Read the text below carefully
-
-📌 By confirming the option below, the following operations will be performed and they are irreversible
-
-1 - Inactive orders will be deleted
-2 - Unpaid or failed orders older than 24 hours will be deleted.
-3 - Orders deleted by the admin 
-4- Deletion of inactive test services
-5 - Orders deleted by the user 
-6 - Orders whose time or volume has expired
-7 - Expired payments will be deleted
-8 - API logs older than 7 days will be deleted
-9 - Database tables will be optimized',
+                        'optimizeWarning' => '⚠️ Confirm to delete API logs older than 7 days. All payment, invoice and service history will be retained.',
                         'aboutBot' => '💎 | Version Bot: %s
 📌 | Version Mini App: 0.1.1
 
@@ -2506,16 +2494,7 @@ Current amount: %s',
  - Number of successful payments: <code>%s</code>
  - Total payments: <code>%s</code>
 ',
-                        'optimizeResult' => '
-✅ %s unpaid orders were deleted
-✅ %s inactive orders were deleted.
-✅ %s admin-deleted orders were deleted
-✅ %s test orders were deleted.
-✅ %s user-deleted orders were deleted.
-✅ %s expired orders (time or volume) were deleted.
-✅ %s expired payments were deleted.
-✅ %s API logs were deleted.
-✅ Database tables were optimized.',
+                        'optimizeResult' => '✅ Deleted %8$s API log entries. All payment, invoice and service history was retained.',
                         'autoCleanup' => '🧹 Automatic bot cleanup
 
 🗑 Unpaid invoices removed: %s

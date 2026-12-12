@@ -10,16 +10,17 @@ require_once __DIR__ . '/../jdf.php';
 require __DIR__ . '/../vendor/autoload.php';
 
 $ManagePanel = new ManagePanel();
+$textbotlang = languagechange();
 
-$invoice_id = htmlspecialchars($_POST['invoice_id'] ?? '', ENT_QUOTES, 'UTF-8');
-$transid = $_POST['transid'] ?? '';
+$invoice_id = is_string($_POST['invoice_id'] ?? null) ? $_POST['invoice_id'] : '';
+$transid = is_string($_POST['transid'] ?? null) ? $_POST['transid'] : '';
 if ($invoice_id === '' || $transid === '') {
     http_response_code(400);
     exit('invalid request');
 }
 $setting = config_all('setting');
 $PaySetting = config_get('pay', "merchant_id_aqayepardakht");
-$payment_row = select("payment_report", "*", "id_order", $invoice_id, "select");
+$payment_row = mirzaGatewayOrder('aqayepardakht', $transid, true);
 if (!is_array($payment_row) || $payment_row['Payment_Method'] !== "aqayepardakht") {
     http_response_code(404);
     exit('order not found');
@@ -27,7 +28,7 @@ if (!is_array($payment_row) || $payment_row['Payment_Method'] !== "aqayepardakht
 if ($payment_row['payment_Status'] == "expire") {
     exit('order expired');
 }
-if (!empty($payment_row['dec_not_confirmed']) && !hash_equals((string) $payment_row['dec_not_confirmed'], (string) $transid)) {
+if ((string) $payment_row['id_order'] !== $invoice_id) {
     http_response_code(400);
     exit('invalid transid');
 }
@@ -43,6 +44,7 @@ $data = [
 $data = json_encode($data);
 $ch = curl_init('https://panel.aqayepardakht.ir/api/v2/verify');
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_TIMEOUT, 20);
 curl_setopt($ch, CURLINFO_HEADER_OUT, true);
 curl_setopt($ch, CURLOPT_POST, true);
 curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
@@ -53,44 +55,47 @@ curl_setopt($ch, CURLOPT_HTTPHEADER, array(
 );
 $result = curl_exec($ch);
 $result = json_decode($result);
-if (is_object($result) && $result->code == "1") {
-    $payment_status = $textbotlang['paymentGateway']['statusSuccess'];
-    $price = $Payment_report;
-    $dec_payment_status = $textbotlang['paymentGateway']['descThanks'];
-    $Payment_report = select("payment_report", "*", "id_order", $invoice_id,"select");
-    if(claimPaymentPaid($invoice_id)){
-    $textbotlang = languagechange();
-    try {
-        DirectPayment($invoice_id,"../images.jpg");
-    } catch (Throwable $directPaymentError) {
-        error_log("DirectPayment failed for order {$invoice_id}: " . $directPaymentError->getMessage());
-        return;
-    }
-    $pricecashback = config_get('pay', "chashbackaqaypardokht");
-    $__q16 = $pdo->prepare("SELECT * FROM user WHERE id = ? LIMIT 1");
-    $__q16->bindValue(1, $Payment_report['id_user'], PDO::PARAM_STR);
-    $__q16->execute();
-    $Balance_id = $__q16->fetch(PDO::FETCH_ASSOC);
-    if($pricecashback != "0"){
-        $result = ($Payment_report['price'] * $pricecashback) / 100;
-        addBalance($Balance_id['id'], $result);
-        $pricecashback =  number_format($pricecashback);
-        $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
-        sendmessage($Balance_id['id'], $text_report, null, 'HTML');
-    }
-    $paymentreports = config_get('topic', "paymentreport");
+if (curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200 && in_array($result->code ?? null, [1, '1'], true)) {
+    $Payment_report = $payment_row;
+    if ($Payment_report['payment_Status'] !== 'paid') {
+        try {
+            if (!claimPaymentPaid($invoice_id, 'aqayepardakht', $Payment_report['id_user'], verified: $Payment_report)
+                || !DirectPayment($invoice_id, __DIR__ . '/../images.jpg')) {
+                http_response_code(202);
+                exit('وضعیت پرداخت و تحویل را در ربات یا از پشتیبانی پیگیری کنید.');
+            }
+        } catch (Throwable $error) {
+            error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
+            http_response_code(500);
+            return;
+        }
+        $pricecashback = config_get('pay', "chashbackaqaypardokht");
+        $__q16 = $pdo->prepare("SELECT * FROM user WHERE id = ? LIMIT 1");
+        $__q16->bindValue(1, $Payment_report['id_user'], PDO::PARAM_STR);
+        $__q16->execute();
+        $Balance_id = $__q16->fetch(PDO::FETCH_ASSOC);
+        if($pricecashback != "0"){
+            $result = ($Payment_report['price'] * $pricecashback) / 100;
+            addBalance($Balance_id['id'], $result);
+            $pricecashback =  number_format($pricecashback);
+            $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
+            sendmessage($Balance_id['id'], $text_report, null, 'HTML');
+        }
+        $paymentreports = config_get('topic', "paymentreport");
 
-$text_report = sprintf($textbotlang['paymentGateway']['reportAqayepardakht'], $Payment_report['id_user'], $Balance_id['username'], $price);
-    if (strlen($setting['Channel_Report']) > 0) {
-        telegram('sendmessage',[
-        'chat_id' => $setting['Channel_Report'],
-        'message_thread_id' => $paymentreports,
-        'text' => $text_report,
-        'parse_mode' => "HTML"
-        ]);
+    $text_report = sprintf($textbotlang['paymentGateway']['reportAqayepardakht'], $Payment_report['id_user'], $Balance_id['username'], $price);
+        if (strlen($setting['Channel_Report']) > 0) {
+            telegram('sendmessage',[
+            'chat_id' => $setting['Channel_Report'],
+            'message_thread_id' => $paymentreports,
+            'text' => $text_report,
+            'parse_mode' => "HTML"
+            ]);
+        }
     }
-}
-}else {
+    $payment_status = $textbotlang['paymentGateway']['statusSuccess'];
+    $dec_payment_status = $textbotlang['paymentGateway']['descThanks'];
+} else {
         $payment_status = $textbotlang['paymentGateway']['statusFailed'];
      $dec_payment_status = "";
 }

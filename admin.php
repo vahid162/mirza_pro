@@ -7,6 +7,7 @@ $aboutBotKeyboard = json_encode(['inline_keyboard' => [[['text' => $textbotlang[
 
 if (!in_array($from_id, $admin_ids))
     return;
+require_once __DIR__ . '/db/receipts.php';
 $domainhostsEscaped = htmlspecialchars($domainhosts, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
 $miniAppInstructionText = sprintf($textbotlang['Admin']['webpanel']['miniAppHelp'], $domainhostsEscaped);
@@ -1691,73 +1692,30 @@ elseif ($datain == "systemsms") {
     sendmessage($from_id, $textbotlang['users']['selectoption'], $setting_panel, 'HTML');
 } elseif ($text == $textbotlang['keyboard']['supportSection'] && $adminrulecheck['rule'] == "administrator") {
     sendmessage($from_id, $textbotlang['users']['selectoption'], $supportcenter, 'HTML');
-} elseif (preg_match('/Confirm_pay_(\w+)/', $datain, $dataget) && ($adminrulecheck['rule'] == "administrator" || $adminrulecheck['rule'] == "Seller")) {
+} elseif (preg_match('/^Confirm_pay_(\w+)$/D', $datain, $dataget) && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
     $order_id = $dataget[1];
-    $Payment_report = select("payment_report", "*", "id_order", $order_id, "select");
-    $Confirm_pay = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['keyboard']['confirmed'], 'callback_data' => "confirmpaid"],
-            ],
-            [
-                ['text' => $textbotlang['keyboard']['userManagementBtn'], 'callback_data' => "manageuser_" . $Payment_report['id_user']],
-            ]
-        ]
-    ]);
-    if ($Payment_report == false) {
-        telegram('answerCallbackQuery', array(
-            'callback_query_id' => $callback_query_id,
-            'text' => $textbotlang['keyboard']['transactionDeleted'],
-            'show_alert' => true,
-            'cache_time' => 5,
-        ));
+    $Payment_report = ReceiptReview::waiting($order_id);
+    if ($Payment_report && ReceiptReview::needsPurchaseReview($Payment_report)) {
+        sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewReceiptsFirst'], null, 'HTML');
         return;
     }
-    $currentOrder = paymentOrder($order_id);
-    if (!$currentOrder['invoice'] && !$currentOrder['service']) {
-        $stmt = $pdo->prepare("SELECT COUNT(*) FROM payment_report p WHERE p.id_user = ? AND p.payment_Status NOT IN ('paid', 'Unpaid', 'expire', 'reject') AND (EXISTS (SELECT 1 FROM invoice i WHERE i.id_payment = p.id_order) OR EXISTS (SELECT 1 FROM service_other s WHERE s.id_payment = p.id_order))");
-        $stmt->execute([$Payment_report['id_user']]);
-        if ((int) $stmt->fetchColumn() > 0) {
-            sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewReceiptsFirst'], null, 'HTML');
-            return;
-        }
-    }
-    $format_price_cart = number_format($Payment_report['price']);
-    $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-    if ($Payment_report['payment_Status'] == "paid" || $Payment_report['payment_Status'] == "reject") {
-        telegram('answerCallbackQuery', array(
+    if (!$Payment_report || !ReceiptReview::claim($Payment_report)) {
+        telegram('answerCallbackQuery', [
             'callback_query_id' => $callback_query_id,
             'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
             'show_alert' => true,
-            'cache_time' => 5,
-        ));
-        $textconfrom = sprintf($textbotlang['Admin']['Payment']['approvedByOther'], $Balance_id['id'], $Payment_report['id_order'], $Balance_id['username'], $Balance_id['Balance'], $format_price_cart);
-        Editmessagetext($from_id, $message_id, $textconfrom, $Confirm_pay);
+        ]);
         return;
     }
-    $claim = $pdo->prepare("UPDATE payment_report SET payment_Status = 'paid' WHERE id_order = ? AND payment_Status NOT IN ('paid', 'reject')");
-    $claim->execute([$order_id]);
-    clearSelectCache('payment_report');
-    if ($claim->rowCount() === 0) {
-        telegram('answerCallbackQuery', array(
-            'callback_query_id' => $callback_query_id,
-            'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
-            'show_alert' => true,
-            'cache_time' => 5,
-        ));
-        $textconfrom = sprintf($textbotlang['Admin']['Payment']['approvedByOther'], $Balance_id['id'], $Payment_report['id_order'], $Balance_id['username'], $Balance_id['Balance'], $format_price_cart);
-        Editmessagetext($from_id, $message_id, $textconfrom, $Confirm_pay);
-        return;
-    }
-    DirectPayment($order_id);
-    $pricecashback = config_get('pay', "chashbackcart");
+    $Confirm_pay = json_encode(['inline_keyboard' => [
+        [['text' => $textbotlang['keyboard']['confirmed'], 'callback_data' => 'confirmpaid']],
+        [['text' => $textbotlang['keyboard']['userManagementBtn'], 'callback_data' => 'manageuser_' . $Payment_report['id_user']]],
+    ]]);
+    if (!DirectPayment($order_id)) return;
+    $result = ReceiptReview::cashback($Payment_report);
     $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-    if ($pricecashback != "0") {
-        $result = ($Payment_report['price'] * $pricecashback) / 100;
-        addBalance($Balance_id['id'], $result);
-        $pricecashback = number_format($pricecashback);
-        $text_report = sprintf($textbotlang['users']['Balance']['giftDepositAlt'], $result);
-        sendmessage($Balance_id['id'], $text_report, null, 'HTML');
+    if ($result > 0) {
+        sendmessage($Balance_id['id'], sprintf($textbotlang['users']['Balance']['giftDepositAlt'], $result), null, 'HTML');
     }
     $Payment_report['price'] = number_format($Payment_report['price']);
     $text_report = sprintf($textbotlang['Admin']['reportgroup']['paymentApproved'], $Payment_report['Payment_Method'], $from_id, $Payment_report['price'], $Payment_report['id_user'], $Balance_id['username'], $order_id);
@@ -1769,55 +1727,36 @@ elseif ($datain == "systemsms") {
             'parse_mode' => "HTML"
         ]);
     }
-    update("payment_report", "payment_Status", "paid", "id_order", $Payment_report['id_order']);
-    update("user", "Processing_value_one", "none", "id", $Balance_id['id']);
-    update("user", "Processing_value_tow", "none", "id", $Balance_id['id']);
-    update("user", "Processing_value_four", "none", "id", $Balance_id['id']);
-} elseif (preg_match('/reject_pay_(\w+)/', $datain, $datagetr) && ($adminrulecheck['rule'] == "administrator" || $adminrulecheck['rule'] == "Seller")) {
-    $id_order = $datagetr[1];
-    $Payment_report = select("payment_report", "*", "id_order", $id_order, "select");
-    if ($Payment_report == false) {
-        telegram('answerCallbackQuery', array(
-            'callback_query_id' => $callback_query_id,
-            'text' => $textbotlang['keyboard']['transactionDeleted'],
-            'show_alert' => true,
-            'cache_time' => 5,
-        ));
-        return;
-    }
-    update("user", "Processing_value", $Payment_report['id_user'], "id", $from_id);
-    update("user", "Processing_value_one", $id_order, "id", $from_id);
-    if ($Payment_report['payment_Status'] == "reject" || $Payment_report['payment_Status'] == "paid") {
-        telegram('answerCallbackQuery', array(
+} elseif (preg_match('/^reject_pay_(\w+)$/D', $datain, $datagetr) && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
+    $Payment_report = ReceiptReview::reject($datagetr[1], 'rejected_by=' . $from_id);
+    if (!$Payment_report) {
+        telegram('answerCallbackQuery', [
             'callback_query_id' => $callback_query_id,
             'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
             'show_alert' => true,
-            'cache_time' => 5,
-        ));
+        ]);
         return;
     }
-    $claim = $pdo->prepare("UPDATE payment_report SET payment_Status = 'reject' WHERE id_order = ? AND payment_Status NOT IN ('paid', 'reject')");
-    $claim->execute([$id_order]);
-    clearSelectCache('payment_report');
-    if ($claim->rowCount() === 0) {
-        telegram('answerCallbackQuery', array(
-            'callback_query_id' => $callback_query_id,
-            'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
-            'show_alert' => true,
-            'cache_time' => 5,
-        ));
-        return;
-    }
-
+    update('user', 'Processing_value', $Payment_report['id_order'], 'id', $from_id);
+    update('user', 'Processing_value_one', ReceiptReview::fingerprint($Payment_report), 'id', $from_id);
     sendmessage($from_id, $textbotlang['Admin']['Payment']['reasonRejecting'], $backadmin, 'HTML');
     step('reject-dec', $from_id);
     Editmessagetext($from_id, $message_id, $text_inline, null);
-} elseif ($user['step'] == "reject-dec") {
-    $Payment_report = select("payment_report", "*", "id_order", $user['Processing_value_one'], "select");
-    update("payment_report", "dec_not_confirmed", $text, "id_order", $user['Processing_value_one']);
-    $text_reject = sprintf($textbotlang['users']['Balance']['rejectedNotice'], $text, $user['Processing_value_one']);
+} elseif ($user['step'] == 'reject-dec' && $datain === '' && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
+    $text = htmlspecialchars(trim((string) $text), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    if ($text === '') {
+        sendmessage($from_id, $textbotlang['common']['invalidInput'], $backadmin, 'HTML');
+        return;
+    }
+    $Payment_report = ReceiptReview::append($user['Processing_value'], 'reject', $user['Processing_value_one'], $text);
+    if (!$Payment_report) {
+        step('home', $from_id);
+        sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
+        return;
+    }
+    $text_reject = sprintf($textbotlang['users']['Balance']['rejectedNotice'], $text, $Payment_report['id_order']);
     sendmessage($from_id, $textbotlang['Admin']['Payment']['rejected'], $keyboardadmin, 'HTML');
-    sendmessage($user['Processing_value'], $text_reject, null, 'HTML');
+    sendmessage($Payment_report['id_user'], $text_reject, null, 'HTML');
     step('home', $from_id);
     $text_report = sprintf($textbotlang['Admin']['reportgroup']['paymentRejected'], $Payment_report['Payment_Method'], $from_id, $username, $Payment_report['price'], $text, $Payment_report['id_user']);
     if (strlen($setting['Channel_Report']) > 0) {
@@ -4055,46 +3994,60 @@ elseif ($datain == "systemsms") {
 } elseif ($datain == "offcardpv" && $adminrulecheck['rule'] == "administrator") {
     config_set('pay', "Cartstatuspv", "oncardpv");
     Editmessagetext($from_id, $message_id, $textbotlang['Admin']['Status']['cardStatusOnPv'], null);
-} elseif (preg_match('/addbalamceuser_(\w+)/', $datain, $datagetr) && ($adminrulecheck['rule'] == "administrator" || $adminrulecheck['rule'] == "Seller")) {
-    $id_order = $datagetr[1];
-    $Payment_report = select("payment_report", "*", "id_order", $id_order, "select");
-    update("user", "Processing_value", $id_order, "id", $from_id);
-    $claim = $pdo->prepare("UPDATE payment_report SET payment_Status = 'paid' WHERE id_order = ? AND payment_Status NOT IN ('paid', 'reject')");
-    $claim->execute([$id_order]);
-    clearSelectCache('payment_report');
-    if ($claim->rowCount() === 0) {
-        telegram('answerCallbackQuery', array(
+} elseif (preg_match('/^addbalamceuser_(\w+)$/D', $datain, $datagetr) && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
+    $Payment_report = ReceiptReview::waiting($datagetr[1]);
+    if (!$Payment_report || $Payment_report['linked'] || ReceiptReview::needsPurchaseReview($Payment_report)) {
+        telegram('answerCallbackQuery', [
             'callback_query_id' => $callback_query_id,
-            'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
+            'text' => $textbotlang['Admin']['Payment'][$Payment_report ? 'reviewReceiptsFirst' : 'reviewedPayment'],
             'show_alert' => true,
-            'cache_time' => 5,
-        ));
+        ]);
         return;
     }
-
+    // A prompt is not a payment. Cancelling leaves the receipt and its original buttons usable.
+    update('user', 'Processing_value', $Payment_report['id_order'], 'id', $from_id);
+    update('user', 'Processing_value_one', ReceiptReview::fingerprint($Payment_report), 'id', $from_id);
     sendmessage($from_id, $textbotlang['Admin']['manageUser']['addBalanceUserDesc'], $backadmin, 'html');
     step('addbalancemanual', $from_id);
-    Editmessagetext($from_id, $message_id, $text_inline, null);
-} elseif ($user['step'] == "addbalancemanual") {
-    if (!ctype_digit($text) || strlen($text) > 11) {
+} elseif ($user['step'] == 'addbalancemanual' && $datain === '' && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
+    $amount = ReceiptReview::amount($text);
+    if ($amount === null) {
         sendmessage($from_id, $textbotlang['Admin']['Balance']['invalidPrice'], $backadmin, 'HTML');
         return;
     }
-    $Payment_report = select("payment_report", "*", "id_order", $user['Processing_value'], "select");
-    if (!is_array($Payment_report)) {
+    $Payment_report = ReceiptReview::waiting($user['Processing_value']);
+    if (!$Payment_report || $Payment_report['linked'] || ReceiptReview::needsPurchaseReview($Payment_report)
+        || ReceiptReview::fingerprint($Payment_report) !== $user['Processing_value_one']) {
         step('home', $from_id);
         sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
         return;
     }
-    step('addbalancemanualnote', $from_id);
-    $amount = $text;
-    $Balance_user = select("user", "*", "id", $Payment_report['id_user'], "select");
-    $balanceusers = number_format($amount, 0);
-    addBalance($Payment_report['id_user'], $amount);
     $receiptPrice = $Payment_report['price'];
-    update("payment_report", "price", $amount, "id_order", $Payment_report['id_order']);
-    update("payment_report", "dec_not_confirmed", trim(($Payment_report['dec_not_confirmed'] ?? '') . "\n" . sprintf($textbotlang['Admin']['Payment']['manualAddLog'], number_format($receiptPrice), $balanceusers, '-')), "id_order", $Payment_report['id_order']);
-    sendmessage($Payment_report['id_user'], sprintf($textbotlang['users']['Balance']['addedNotice3'], $balanceusers), null, 'HTML');
+    $balanceusers = number_format($amount);
+    $entry = sprintf($textbotlang['Admin']['Payment']['manualAddLog'], number_format($receiptPrice), $balanceusers, 'admin=' . $from_id);
+    if ($amount === (int) $receiptPrice) {
+        $Confirm_pay = null;
+        if (!ReceiptReview::claim($Payment_report, $entry) || !DirectPayment($Payment_report['id_order'])) {
+            step('home', $from_id);
+            sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
+            return;
+        }
+        $result = ReceiptReview::cashback($Payment_report);
+        if ($result > 0) sendmessage($Payment_report['id_user'], sprintf($textbotlang['users']['Balance']['giftDepositAlt'], $result), null, 'HTML');
+        $paid = select('payment_report', '*', 'id_order', $Payment_report['id_order'], 'select', ['cache' => false]);
+    } else {
+        $paid = ReceiptReview::credit($Payment_report, $amount, $entry);
+        if (!$paid) {
+            step('home', $from_id);
+            sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
+            return;
+        }
+        sendmessage($Payment_report['id_user'], sprintf($textbotlang['users']['Balance']['addedNotice3'], $balanceusers), null, 'HTML');
+    }
+    update('user', 'Processing_value', $Payment_report['id_order'], 'id', $from_id);
+    update('user', 'Processing_value_one', ReceiptReview::fingerprint($paid), 'id', $from_id);
+    step('addbalancemanualnote', $from_id);
+    $Balance_user = select("user", "*", "id", $Payment_report['id_user'], "select");
     $text_report = sprintf($textbotlang['Admin']['reportgroup']['balanceManualAdd'], $Payment_report['id_user'], $Balance_user['username'], $receiptPrice, $amount);
     if (strlen($setting['Channel_Report']) > 0) {
         telegram('sendmessage', [
@@ -4106,19 +4059,21 @@ elseif ($datain == "systemsms") {
     }
     sendmessage($from_id, $textbotlang['Admin']['Balance']['addBalanceUser'], null, 'HTML');
     sendmessage($from_id, $textbotlang['Admin']['Payment']['askManualAddNote'], $backadmin, 'HTML');
-} elseif ($user['step'] == "addbalancemanualnote") {
-    $note = trim((string) $text);
+} elseif ($user['step'] == 'addbalancemanualnote' && $datain === '' && in_array($adminrulecheck['rule'], ['administrator', 'Seller'], true)) {
+    $note = htmlspecialchars(trim((string) $text), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     if ($note === '') {
         sendmessage($from_id, $textbotlang['common']['invalidInput'], $backadmin, 'HTML');
         return;
     }
     step('home', $from_id);
     if ($note !== '-') {
-        $Payment_report = select("payment_report", "*", "id_order", $user['Processing_value'], "select");
-        if (is_array($Payment_report)) {
-            update("payment_report", "dec_not_confirmed", trim(($Payment_report['dec_not_confirmed'] ?? '') . "\n" . sprintf($textbotlang['Admin']['Payment']['manualAddLogNote'], htmlspecialchars($note))), "id_order", $Payment_report['id_order']);
-            sendmessage($Payment_report['id_user'], sprintf($textbotlang['users']['Balance']['manualAddNote'], htmlspecialchars($note)), null, 'HTML');
+        $entry = sprintf($textbotlang['Admin']['Payment']['manualAddLogNote'], $note);
+        $Payment_report = ReceiptReview::append($user['Processing_value'], 'paid', $user['Processing_value_one'], $entry);
+        if (!$Payment_report) {
+            sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
+            return;
         }
+        sendmessage($Payment_report['id_user'], sprintf($textbotlang['users']['Balance']['manualAddNote'], $note), null, 'HTML');
     }
     sendmessage($from_id, $textbotlang['Admin']['Payment']['manualNoteDone'], $keyboardadmin, 'HTML');
 } elseif ($datain == "mainbalanceaccount" && $adminrulecheck['rule'] == "administrator") {
@@ -5400,42 +5355,14 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     ]);
     sendmessage($from_id, $textoptimize, $Response, 'HTML');
 } elseif ($datain == "optimizebot" && $adminrulecheck['rule'] == "administrator") {
-    #remove data
-    $testServiceName = $textbotlang['common']['labels']['testServiceName'];
-    $stmt = $pdo->prepare("SELECT id_user, discount_code FROM invoice WHERE Status IN ('unpaid', 'Unsuccessful') AND name_product != :mp11 AND CAST(time_sell AS UNSIGNED) < :olderThan AND discount_code IS NOT NULL AND discount_code != ''");
-    $stmt->execute([':mp11' => $testServiceName, ':olderThan' => time() - 86400]);
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $staleOrder) {
-        releaseDiscountCode($staleOrder['discount_code'], $staleOrder['id_user']);
-    }
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status IN ('unpaid', 'Unsuccessful') AND name_product != :mp11 AND CAST(time_sell AS UNSIGNED) < :olderThan");
-    $stmt->execute([':mp11' => $testServiceName, ':olderThan' => time() - 86400]);
-    $countunpiadorder = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status IN ('disabled', 'disabledn', 'disablebyadmin') AND name_product != :mp12");
-    $stmt->execute([':mp12' => $testServiceName]);
-    $countdisableorder = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status = 'removebyadmin'");
-    $stmt->execute();
-    $countremoveadminorder = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status IN ('disabled', 'disabledn', 'disablebyadmin') AND name_product = :mp13");
-    $stmt->execute([':mp13' => $testServiceName]);
-    $countdisableordtester = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status = 'removebyuser'");
-    $stmt->execute();
-    $countremoveuserorder = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM invoice WHERE Status IN ('removeTime', 'removevolume')");
-    $stmt->execute();
-    $countexpiredorder = $stmt->rowCount();
-    $stmt = $pdo->prepare("DELETE FROM payment_report WHERE payment_Status = 'expire'");
-    $stmt->execute();
-    $countexpiredpayment = $stmt->rowCount();
+    // Financial and service history is retained, including expired and rejected receipts.
     $stmt = $pdo->prepare("DELETE FROM logs_api WHERE time < :olderThan");
     $stmt->execute([':olderThan' => date('Y/m/d H:i:s', time() - 7 * 86400)]);
     $countapilogs = $stmt->rowCount();
-    $pdo->query("OPTIMIZE TABLE invoice, payment_report, logs_api")->fetchAll();
-    $optimizebot = sprintf($textbotlang['Admin']['report']['optimizeResult'], $countunpiadorder, $countdisableorder, $countremoveadminorder, $countdisableordtester, $countremoveuserorder, $countexpiredorder, $countexpiredpayment, $countapilogs);
+    // Keep eight arguments for customized templates from older releases.
+    $optimizebot = sprintf($textbotlang['Admin']['report']['optimizeResult'], 0, 0, 0, 0, 0, 0, 0, $countapilogs);
     Editmessagetext($from_id, $message_id, $optimizebot, null);
-    $time = time();
-    $logss = "optimize_{$countunpiadorder}_{$countdisableorder}_{$countremoveadminorder}_{$countdisableordtester}_{$countremoveuserorder}_{$countexpiredorder}_{$countexpiredpayment}_{$countapilogs}_$time";
+    $logss = "optimize_0_0_0_0_0_0_0_{$countapilogs}_" . time();
     @file_put_contents(__DIR__ . '/storage/log.txt', "\n" . $logss, FILE_APPEND | LOCK_EX);
 } elseif ($datain == "setlowbalancealert" && $adminrulecheck['rule'] == "administrator") {
     sendmessage($from_id, sprintf($textbotlang['Admin']['cronjob']['askLowBalanceAlert'], number_format(intval($setting['balance_value_alert']))), $backadmin, 'HTML');
@@ -7498,17 +7425,16 @@ elseif ($text == $textbotlang['keyboard']['hidePanelForUser'] && $adminrulecheck
     step("home", $from_id);
     [$wheelText, $wheelKeyboard] = wheelSettingsMenu();
     editFlowMessage($textbotlang['Admin']['price']['rewardSaved'] . "\n\n" . $wheelText, $wheelKeyboard);
-} elseif ($text == $textbotlang['keyboard']['pendingReceipts']) {
-    $sql = "SELECT * FROM payment_report WHERE Payment_Method = 'cart to cart' AND payment_Status = 'waiting'";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute();
-    $list_payment = $stmt->fetchAll();
-    $list_payment_count = count($list_payment);
-    if ($list_payment_count == 0) {
-        sendmessage($from_id, $textbotlang['Admin']['Payment']['noPending'], $list_payment, 'HTML');
+} elseif ($text == $textbotlang['keyboard']['pendingReceipts'] && $adminrulecheck['rule'] === 'administrator') {
+    $stmt = $pdo->query("SELECT id_user, id_order FROM payment_report WHERE Payment_Method='cart to cart'
+        AND payment_Status='waiting' AND (bottype IS NULL OR bottype='')");
+    $payments = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!$payments) {
+        sendmessage($from_id, $textbotlang['Admin']['Payment']['noPending'], null, 'HTML');
         return;
     }
-    foreach ($list_payment as $payment) {
+    $list_payment = ['inline_keyboard' => []];
+    foreach ($payments as $payment) {
         $list_payment['inline_keyboard'][] = [
             ['text' => $payment['id_user'], 'callback_data' => "checkpay"]
         ];
@@ -7527,12 +7453,15 @@ elseif ($text == $textbotlang['keyboard']['hidePanelForUser'] && $adminrulecheck
     ];
     $list_payment = json_encode($list_payment);
     sendmessage($from_id, $textbotlang['Admin']['Payment']['pendingIntro'], $list_payment, 'HTML');
-} elseif ($datain == "removeresid") {
-    deletemessage($from_id, $message_id);
-    sendmessage($from_id, $textbotlang['Admin']['Payment']['allReceiptsDeleted'], $list_payment, 'HTML');
-    $sql = "UPDATE payment_report SET payment_Status = 'reject',dec_not_confirmed = 'remove_all' WHERE Payment_Method = 'cart to cart' AND payment_Status = 'waiting'";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute();
+} elseif ($datain == 'removeresid' && $adminrulecheck['rule'] === 'administrator') {
+    $rows = $pdo->query("SELECT id_order FROM payment_report WHERE Payment_Method='cart to cart'
+        AND payment_Status='waiting' AND (bottype IS NULL OR bottype='')")->fetchAll(PDO::FETCH_COLUMN);
+    $complete = true;
+    foreach ($rows as $order) {
+        if (!ReceiptReview::reject((string) $order, 'remove_all admin=' . $from_id, 'cart to cart')) $complete = false;
+    }
+    if ($complete) deletemessage($from_id, $message_id);
+    sendmessage($from_id, $textbotlang['Admin']['Payment'][$complete ? 'allReceiptsDeleted' : 'reviewReceiptsFirst'], null, 'HTML');
 } elseif (preg_match('/showinfopay_(\w+)/', $datain, $dataget)) {
     $idorder = $dataget[1];
     $paymentUser = select("payment_report", "*", "id_order", $idorder, "select");
@@ -7766,12 +7695,9 @@ elseif ($text == $textbotlang['keyboard']['hidePanelForUser'] && $adminrulecheck
             'parse_mode' => "HTML"
         ]);
     }
-} elseif (preg_match('/removeresid_(\w+)/', $datain, $dataget)) {
-    $idorder = $dataget[1];
-    $stmt = $pdo->prepare("DELETE FROM payment_report WHERE id_order = :id_order");
-    $stmt->bindParam(':id_order', $idorder, PDO::PARAM_STR);
-    $stmt->execute();
-    sendmessage($from_id, $textbotlang['Admin']['Payment']['receiptDeleted'], null, 'HTML');
+} elseif (preg_match('/^removeresid_(\w+)$/D', $datain, $dataget) && $adminrulecheck['rule'] === 'administrator') {
+    $removed = ReceiptReview::reject($dataget[1], 'removed_by=' . $from_id, 'cart to cart');
+    sendmessage($from_id, $textbotlang['Admin']['Payment'][$removed ? 'receiptDeleted' : 'reviewedPayment'], null, 'HTML');
 }
 if (isset($update["inline_query"])) {
     $sql = "SELECT * FROM invoice WHERE (username LIKE CONCAT('%', :username, '%') OR note  LIKE CONCAT('%', :notes, '%') OR Volume LIKE CONCAT('%',:Volume, '%') OR Service_time LIKE CONCAT('%',:Service_time, '%')) AND (status = 'active' OR status = 'end_of_time'  OR status = 'end_of_volume' OR status = 'sendedwarn' OR Status = 'send_on_hold') LIMIT 50";

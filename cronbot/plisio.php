@@ -21,48 +21,55 @@ function statusplisio($tx_id)
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_TIMEOUT, 20);
     $response = curl_exec($ch);
-    if ($response === false) {
+    if ($response === false || curl_getinfo($ch, CURLINFO_RESPONSE_CODE) !== 200) {
         return null;
     }
     return json_decode($response, true);
 }
-$list_service = $pdo->prepare("SELECT * FROM payment_report WHERE payment_Status = 'Unpaid' AND Payment_Method = 'plisio'");
+$list_service = $pdo->prepare("SELECT * FROM payment_report WHERE payment_Status = 'Unpaid' AND Payment_Method = 'plisio' AND COALESCE(bottype, '') = ''");
 $list_service->execute();
 $textbotlang = languagechange();
-$statusCheck = $pdo->prepare("SELECT payment_Status FROM payment_report WHERE id_order = ? LIMIT 1");
 while ($Payment_report = ($list_service)->fetch(PDO::FETCH_ASSOC)) {
-    $statusCheck->execute([$Payment_report['id_order']]);
-    if ($statusCheck->fetchColumn() != "Unpaid")
-        continue;
-    if (!isset($Payment_report['dec_not_confirmed']) or $Payment_report['dec_not_confirmed'] == null)
+    if (empty($Payment_report['dec_not_confirmed'])
+        || (mirzaGatewayOrder('plisio', $Payment_report['dec_not_confirmed'], true)['id'] ?? null) !== $Payment_report['id'])
         continue;
     $StatusPayment = statusplisio($Payment_report['id_order']);
     if (!is_array($StatusPayment) || !isset($StatusPayment['data']['operations']) || !is_array($StatusPayment['data']['operations']))
         continue;
-    $operation = [];
+    $matches = [];
     foreach ($StatusPayment['data']['operations'] as $op) {
-        if (in_array($Payment_report['dec_not_confirmed'], [$op['txn_id'] ?? null, $op['id'] ?? null], true)
-            || ($op['params']['order_number'] ?? $op['order_number'] ?? null) === $Payment_report['id_order']) {
-            $operation = $op;
-            break;
+        if (!is_array($op) || ($op['txn_id'] ?? $op['id'] ?? null) !== $Payment_report['dec_not_confirmed']) {
+            continue;
         }
+        if (($op['params']['order_number'] ?? $Payment_report['id_order']) !== $Payment_report['id_order']
+            || ($op['order_number'] ?? $Payment_report['id_order']) !== $Payment_report['id_order']) {
+            continue;
+        }
+        $matches[] = $op;
     }
+    if (count($matches) !== 1)
+        continue;
+    $operation = $matches[0];
     $operationStatus = $operation['status'] ?? null;
     if (in_array($operationStatus, ["cancelled", "expired"], true)) {
+        if (!expirePendingPayment($Payment_report['id_order'], $Payment_report['id_user'], 'plisio', verified: $Payment_report))
+            continue;
         $textexpire = sprintf($textbotlang['users']['Balance']['plisioExpired'], $Payment_report['id_order'], $Payment_report['price']);
         sendmessage($Payment_report['id_user'], $textexpire, null, 'html');
-        update("payment_report", "payment_Status", "expire", "id_order", $Payment_report['id_order']);
     }
-    if ($operationStatus == "completed") {
-        if (!claimPaymentPaid($Payment_report['id_order']))
+    if ($operationStatus === "completed") {
+        if (!claimPaymentPaid($Payment_report['id_order'], 'plisio', $Payment_report['id_user'], verified: $Payment_report))
             continue;
-        DirectPayment($Payment_report['id_order'], "../images.jpg");
+        if (!DirectPayment($Payment_report['id_order'], "../images.jpg"))
+            continue;
         $pricecashback = config_get('pay', "chashbackplisio");
         $__q18 = $pdo->prepare("SELECT * FROM user WHERE id = ? LIMIT 1");
         $__q18->bindValue(1, $Payment_report['id_user'], PDO::PARAM_STR);
         $__q18->execute();
         $Balance_id = $__q18->fetch(PDO::FETCH_ASSOC);
-        if ($pricecashback != "0") {
+        if (!$Balance_id)
+            continue;
+        if (is_numeric($pricecashback) && $pricecashback > 0 && $pricecashback <= 100) {
             $result = ($Payment_report['price'] * $pricecashback) / 100;
             addBalance($Balance_id['id'], $result);
             $pricecashback = number_format($pricecashback);
