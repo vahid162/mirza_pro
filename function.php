@@ -2236,6 +2236,25 @@ function sanitizeUserName($userName)
 
     return $userName;
 }
+function mirzaNodeWriteSucceeded($result): bool
+{
+    if (!is_array($result) || !empty($result['error']) || isset($result['detail']) || ($result['success'] ?? true) === false) {
+        return false;
+    }
+    // A node edit returns the decoded node. Other operations return the HTTP envelope.
+    if (isset($result['id']) && !array_key_exists('body', $result)) {
+        return is_numeric($result['id']);
+    }
+    $status = (int) ($result['status'] ?? 0);
+    if ($status < 200 || $status >= 300) return false;
+    $raw = $result['body'] ?? '';
+    if ($raw === '' || $raw === null) return true;
+    if (!is_string($raw)) return false;
+    $body = json_decode($raw, true);
+    return json_last_error() === JSON_ERROR_NONE && $body !== false
+        && !isset($body['detail']) && empty($body['error']) && ($body['success'] ?? true) !== false;
+}
+
 function panelErrorText($rawError)
 {
     global $textbotlang, $request_exec_timeout;

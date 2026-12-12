@@ -2,288 +2,215 @@
 
 class MarzbanPanelDriver extends BasePanelDriver
 {
+    private function failure(array $response, bool $boolean = false, bool $write = false): array
+    {
+        $error = ['status' => $boolean ? false : 'Unsuccessful',
+            'msg' => $response['msg'] ?? $response['error'] ?? 'invalid_panel_response'];
+        if (!empty($response['outcome_unknown']) || ($write && empty($response['error']))) {
+            $error['outcome_unknown'] = true;
+        }
+        return $error;
+    }
+
+    private function validUser($user, $username): bool
+    {
+        return is_array($user) && !empty($user['username']) && $user['username'] === $username
+            && empty($user['detail']) && empty($user['error']) && ($user['success'] ?? true) === true
+            && (!isset($user['status']) || (is_string($user['status']) &&
+                !in_array(strtolower($user['status']), ['unsuccessful', 'error', 'failed'], true)));
+    }
+
+    private function subscription(array $data, array $panel): ?array
+    {
+        if (!is_string($data['subscription_url'] ?? null)) {
+            return null;
+        }
+        $url = absoluteSubscriptionUrl($data['subscription_url'], $panel['url_panel']);
+        if (!marzbanValidUrl($url)) {
+            return null;
+        }
+        $links = $data['links'] ?? null;
+        if ($panel['version_panel'] == '1') {
+            if ($links === null) {
+                // Subscription downloads do not need panel credentials.
+                $request = new CurlRequest(rtrim($url, '/') . '/links', true);
+                $response = $request->get();
+                if (marzbanTransportError($response) !== null) {
+                    return null;
+                }
+                $links = $response['body'] ?? null;
+            }
+            if (is_string($links)) {
+                if (isBase64($links)) {
+                    $links = base64_decode($links, true);
+                }
+                $links = preg_split('/\R/', trim($links), -1, PREG_SPLIT_NO_EMPTY);
+            }
+        }
+        if (!is_array($links) || !array_is_list($links)) {
+            return null;
+        }
+        foreach ($links as $link) {
+            if (!is_string($link)) {
+                return null;
+            }
+        }
+        return ['subscription_url' => $url, 'links' => $links];
+    }
+
     public function create(array $vars)
     {
-        $Get_Data_Panel = $vars['Get_Data_Panel'];
-        $data_limit = $vars['data_limit'];
-        $usernameC = $vars['usernameC'];
-        $expire = $vars['expire'];
-        $note = $vars['note'];
-        $Get_Data_Product = $vars['Get_Data_Product'];
-        $Output = $vars['Output'];
-        $invoice = $vars['invoice'];
-        $domainhosts = $vars['domainhosts'];
-        //create user
-        $ConnectToPanel = adduser($Get_Data_Panel['name_panel'], $data_limit, $usernameC, $expire, $note, $Get_Data_Product['data_limit_reset'], $Get_Data_Product['name_product']);
-        if (!empty($ConnectToPanel['status']) && $ConnectToPanel['status'] >= 400) {
-            $errBody = json_decode($ConnectToPanel['body'] ?? '', true);
-            return array(
-                'status' => 'Unsuccessful',
-                'msg' => is_array($errBody) && !empty($errBody['detail']) ? $errBody['detail'] : $ConnectToPanel['status']
-            );
+        $panel = $vars['Get_Data_Panel'];
+        $product = $vars['Get_Data_Product'];
+        $username = $vars['usernameC'];
+        if (!is_array($product)) {
+            return $this->failure(['error' => 'product_not_found']);
         }
-        if (!empty($ConnectToPanel['error'])) {
-            return array(
-                'status' => 'Unsuccessful',
-                'msg' => $ConnectToPanel['error']
-            );
+        $response = adduser($panel['name_panel'], $vars['data_limit'], $username, $vars['expire'],
+            $vars['note'], $product['data_limit_reset'] ?? 'no_reset', $product['name_product'] ?? false,
+            ($vars['Data_Config']['type'] ?? '') === 'location_transfer');
+        $data = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || !$this->validUser($data, $username)) {
+            return $this->failure($response, false, true);
         }
-        $data_Output = json_decode($ConnectToPanel['body'], true);
-        if (!is_array($data_Output)) {
-            return $this->invalidPanelResponse($ConnectToPanel);
+        $subscription = $this->subscription($data, $panel);
+        if (!$subscription) {
+            return $this->failure($response, false, true);
         }
-        if (!empty($data_Output['detail']) && $data_Output['detail']) {
-            $Output['status'] = 'Unsuccessful';
-            if ($data_Output['detail']) {
-                $Output['msg'] = $data_Output['detail'];
-            } else {
-                $Output['msg'] = '';
-            }
-        } else {
-            $data_Output['subscription_url'] = absoluteSubscriptionUrl($data_Output['subscription_url'], $Get_Data_Panel['url_panel']);
-            if ($Get_Data_Panel['version_panel'] == "1") {
-                $out_put_link = outputlink($data_Output['subscription_url']."/links");
-
-                $links = isBase64($out_put_link)
-                    ? base64_decode($out_put_link)
-                    : ($data_Output['links'] ?? ($out_put_link ?: ''));
-
-                $data_Output['links'] = is_array($links)
-                    ? $links
-                    : explode("\n", (string) $links);
-            }
-            if ($invoice != false) {
-                $data_Output['subscription_url'] = "https://$domainhosts/sub/" . $invoice['id_invoice'];
-            }
-            $Output['status'] = 'successful';
-            $Output['username'] = $data_Output['username'];
-            $Output['subscription_url'] = $data_Output['subscription_url'];
-            $Output['configs'] = $data_Output['links'];
+        $url = $subscription['subscription_url'];
+        if (!empty($vars['invoice']['id_invoice'])) {
+            $url = "https://{$vars['domainhosts']}/sub/{$vars['invoice']['id_invoice']}";
         }
-        return $Output;
+        return ['status' => 'successful', 'username' => $username,
+            'subscription_url' => $url, 'configs' => $subscription['links']];
     }
 
     public function read(array $vars)
     {
         $username = $vars['username'];
-        $Get_Data_Panel = $vars['Get_Data_Panel'];
-        $Output = $vars['Output'];
-        $name_panel = $vars['name_panel'];
-        $invoice = $vars['invoice'];
-        $domainhosts = $vars['domainhosts'];
-        $UsernameData = getuser($username, $Get_Data_Panel['name_panel']);
-        if (!empty($UsernameData['error'])) {
-            $Output = array(
-                'status' => 'Unsuccessful',
-                'msg' => $UsernameData['error']
-            );
-        } elseif (!empty($UsernameData['status']) && $UsernameData['status'] == 500) {
-            $Output = array(
-                'status' => 'Unsuccessful',
-                'msg' => $UsernameData['status']
-            );
-        } else {
-            $UsernameData = json_decode($UsernameData['body'] ?? '', true);
-            if (!is_array($UsernameData) || !empty($UsernameData['detail']) || empty($UsernameData['username'])) {
-                return array(
-                    'status' => 'Unsuccessful',
-                    'msg' => is_array($UsernameData) ? ($UsernameData['detail'] ?? 'Unsuccessful') : 'Unsuccessful'
-                );
-            }
-            $UsernameData['subscription_url'] = absoluteSubscriptionUrl($UsernameData['subscription_url'] ?? '', $Get_Data_Panel['url_panel']);
-            if ($Get_Data_Panel['version_panel'] == "1") {
-                $UsernameData['expire'] = strtotime($UsernameData['expire'] ?? '');
-                $links = $UsernameData['links'] ?? outputlink($UsernameData['subscription_url']."/links");
-                if(isBase64($links)) {
-                    $links = base64_decode($links);
-                }
-                $UsernameData['links'] = is_array($links) ? $links : explode("\n", (string) $links);
-                $sublist_update = get_list_update($name_panel, $username);
-                if (!empty($sublist_update['error'])) {
-                    return array(
-                        'status' => 'Unsuccessful',
-                        'msg' => $sublist_update['error']
-                    );
-                } elseif (!empty($sublist_update['status']) && $sublist_update['status'] == 500) {
-                    return array(
-                        'status' => 'Unsuccessful',
-                        'msg' => $sublist_update['status']
-                    );
-                }
-                $sublist_update_body = json_decode($sublist_update['body'] ?? '', true);
-                if (!empty($sublist_update_body['updates']) && is_array($sublist_update_body['updates'])) {
-                    $first_update = $sublist_update_body['updates'][0];
-                    $UsernameData['sub_updated_at'] = isset($first_update['created_at']) ? $first_update['created_at'] : null;
-                    $UsernameData['sub_last_user_agent'] = isset($first_update['user_agent']) ? $first_update['user_agent'] : null;
-                } else {
-                    $UsernameData['sub_updated_at'] = isset($UsernameData['sub_updated_at']) ? $UsernameData['sub_updated_at'] : null;
-                    $UsernameData['sub_last_user_agent'] = isset($UsernameData['sub_last_user_agent']) ? $UsernameData['sub_last_user_agent'] : null;
-                }
-            } else {
-                $UsernameData['expire'] = $UsernameData['expire'] ?? null;
-            }
-            if ($invoice != false) {
-                $UsernameData['subscription_url'] = "https://$domainhosts/sub/" . $invoice['id_invoice'];
-            }
-            if ($Get_Data_Panel['version_panel'] == "1") {
-                $UsernameData['proxies'] = isset($UsernameData['proxy_settings']) ? $UsernameData['proxy_settings'] : null;
-            }
-            $Output = array(
-                'status' => $UsernameData['status'] ?? 'Unknown',
-                'username' => $UsernameData['username'] ?? $username,
-                'data_limit' => $UsernameData['data_limit'] ?? null,
-                'expire' => $UsernameData['expire'] ?? null,
-                'online_at' => $UsernameData['online_at'] ?? null,
-                'used_traffic' => $UsernameData['used_traffic'] ?? null,
-                'links' => $UsernameData['links'] ?? [],
-                'subscription_url' => $UsernameData['subscription_url'] ?? '',
-                'sub_updated_at' => $UsernameData['sub_updated_at'] ?? null,
-                'sub_last_user_agent' => $UsernameData['sub_last_user_agent'] ?? null,
-                'uuid' => $UsernameData['proxies'] ?? null,
-                'data_limit_reset' => $UsernameData['data_limit_reset_strategy'] ?? null
-            );
+        $panel = $vars['Get_Data_Panel'];
+        $response = getuser($username, $panel['name_panel']);
+        $user = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || !$this->validUser($user, $username)
+            || !is_string($user['status'] ?? null) || $user['status'] === '') {
+            return $this->failure($response);
         }
-        return $Output;
+        foreach (['data_limit', 'used_traffic'] as $field) {
+            if (!array_key_exists($field, $user) || ($user[$field] !== null &&
+                (!is_numeric($user[$field]) || !is_finite((float) $user[$field]) || $user[$field] < 0))) {
+                return $this->failure($response);
+            }
+        }
+        if (!array_key_exists('expire', $user)) {
+            return $this->failure($response);
+        }
+        $expire = $user['expire'];
+        if ($panel['version_panel'] == '1' && is_string($expire) && !is_numeric($expire)) {
+            $expire = strtotime($expire);
+        }
+        if ($expire !== null && (!is_numeric($expire) || !is_finite((float) $expire))) {
+            return $this->failure($response);
+        }
+        $subscription = $this->subscription($user, $panel);
+        if (!$subscription) {
+            return $this->failure($response);
+        }
+        if ($panel['version_panel'] == '1') {
+            $user['proxies'] = $user['proxy_settings'] ?? null;
+            // Last client metadata is optional. Its failure must not invalidate a known user.
+            $history = get_list_update($panel['name_panel'], $username);
+            $latest = json_decode($history['body'] ?? '', true)['updates'][0] ?? null;
+            $user['sub_updated_at'] = $latest['created_at'] ?? $user['sub_updated_at'] ?? null;
+            $user['sub_last_user_agent'] = $latest['user_agent'] ?? $user['sub_last_user_agent'] ?? null;
+        }
+        if (!empty($vars['invoice']['id_invoice'])) {
+            $subscription['subscription_url'] = "https://{$vars['domainhosts']}/sub/{$vars['invoice']['id_invoice']}";
+        }
+        return $subscription + [
+            'status' => $user['status'],
+            'username' => $username,
+            'data_limit' => $user['data_limit'],
+            'expire' => $expire,
+            'online_at' => $user['online_at'] ?? null,
+            'used_traffic' => $user['used_traffic'],
+            'sub_updated_at' => $user['sub_updated_at'] ?? null,
+            'sub_last_user_agent' => $user['sub_last_user_agent'] ?? null,
+            'uuid' => $user['proxies'] ?? null,
+            'data_limit_reset' => $user['data_limit_reset_strategy'] ?? null,
+        ];
     }
 
     public function revokeSub(array $vars)
     {
         $username = $vars['username'];
-        $name_panel = $vars['name_panel'];
-        $Output = $vars['Output'];
-        $Get_Data_Panel = $vars['Get_Data_Panel'];
-        $revoke_sub = revoke_sub($username, $name_panel);
-        if (isset($revoke_sub['detail']) && $revoke_sub['detail']) {
-            $Output = array(
-                'status' => 'Unsuccessful',
-                'msg' => $revoke_sub['detail']
-            );
-        } else {
-            $Data_User = $this->DataUser($name_panel, $username);
-            $Data_User['subscription_url'] = absoluteSubscriptionUrl($Data_User['subscription_url'], $Get_Data_Panel['url_panel']);
-            $Output = array(
-                'status' => 'successful',
-                'configs' => $Data_User['links'],
-                'subscription_url' => $Data_User['subscription_url']
-            );
+        $response = revoke_sub($username, $vars['name_panel']);
+        $body = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || ($response['status'] !== 204 && !$this->validUser($body, $username))) {
+            return $this->failure($response, false, true);
         }
-        return $Output;
+        $current = $this->DataUser($vars['name_panel'], $username);
+        if (!$this->validUser($current, $username) || empty($current['status']) ||
+            $current['status'] === 'Unsuccessful' || !is_array($current['links'] ?? null)
+            || !marzbanValidUrl($current['subscription_url'] ?? null)) {
+            return $this->failure(['error' => 'subscription_refresh_failed', 'outcome_unknown' => true]);
+        }
+        return ['status' => 'successful', 'configs' => array_merge($current['links'], $current['wireguard'] ?? []),
+            'subscription_url' => $current['subscription_url']];
     }
 
     public function remove(array $vars)
     {
-        $Get_Data_Panel = $vars['Get_Data_Panel'];
-        $username = $vars['username'];
-        $Output = $vars['Output'];
-        $UsernameData = removeuser($Get_Data_Panel['name_panel'], $username);
-        if (!empty($UsernameData['status']) && $UsernameData['status'] != 200) {
-            return array(
-                'status' => 'Unsuccessful',
-                'msg' => $UsernameData['status']
-            );
-        } elseif (!empty($UsernameData['error'])) {
-            return array(
-                'status' => 'Unsuccessful',
-                'msg' => $UsernameData['error']
-            );
+        $response = removeuser($vars['Get_Data_Panel']['name_panel'], $vars['username']);
+        $body = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || ($response['status'] !== 204 && ($body['detail'] ?? '') !== 'User successfully deleted')) {
+            return $this->failure($response, false, true);
         }
-        $UsernameData = json_decode($UsernameData['body'], true);
-        if ($UsernameData['detail'] != "User successfully deleted") {
-            $Output = array(
-                'status' => 'Unsuccessful',
-                'msg' => $UsernameData['detail']
-            );
-        } else {
-            $Output = array(
-                'status' => 'successful',
-                'username' => $username,
-            );
-        }
-        return $Output;
+        return ['status' => 'successful', 'username' => $vars['username']];
     }
 
     public function modify(array $vars)
     {
-        $Get_Data_Panel = $vars['Get_Data_Panel'];
+        $panel = $vars['Get_Data_Panel'];
         $username = $vars['username'];
-        $name_panel = $vars['name_panel'];
+        $name = $vars['name_panel'];
         $config = $vars['config'];
-        if ($Get_Data_Panel['version_panel'] == "1") {
-            $result = getuser($username, $name_panel);
-            $result = json_decode($result['body'], true);
-            $config['proxy_settings'] = $result['proxy_settings'];
+        if ($panel['version_panel'] == '1') {
+            $response = getuser($username, $name);
+            $current = json_decode($response['body'] ?? '', true);
+            if (!empty($response['error']) || !is_array($current['proxy_settings'] ?? null)) {
+                return $this->failure($response, true);
+            }
+            $config['proxy_settings'] = (object) $current['proxy_settings'];
         }
-        $modify = Modifyuser($name_panel, $username, $config);
-        if (!empty($modify['error'])) {
-            return array(
-                'status' => false,
-                'msg' => $modify['error']
-            );
-        } elseif (!empty($modify['status']) && $modify['status'] == 500) {
-            return array(
-                'status' => false,
-                'msg' => 'error code : ' . $modify['status']
-            );
+        $response = Modifyuser($name, $username, $config);
+        $body = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || (!$this->validUser($body, $username) && $response['status'] !== 204)) {
+            return $this->failure($response, true, true);
         }
-        $modifycheck = json_decode($modify['body'], true);
-        if (!empty($modifycheck['detail'])) {
-            return array(
-                'status' => false,
-                'msg' => $modifycheck['detail']
-            );
+        if (isset($config['status'], $body['status']) && $config['status'] !== $body['status']) {
+            return $this->failure($response, true, true);
         }
-        return array(
-            'status' => true,
-            'data' => $modify
-        );
+        return ['status' => true, 'data' => $response];
     }
 
     public function changeStatus(array $vars)
     {
-        $DataUserOut = $vars['DataUserOut'];
-        $username = $vars['username'];
-        $name_panel = $vars['name_panel'];
-        if ($DataUserOut['status'] == "active") {
-            $status = "disabled";
-        } else {
-            $status = "active";
+        $status = $vars['DataUserOut']['status'] === 'active' ? 'disabled' : 'active';
+        $result = $this->Modifyuser($vars['username'], $vars['name_panel'], ['status' => $status]);
+        if (($result['status'] ?? null) !== true) {
+            return $this->failure($result ?? []);
         }
-        $configs = array("status" => $status);
-        $this->Modifyuser($username, $name_panel, $configs);
-        $Output = array(
-            'status' => 'successful',
-            'msg' => null
-        );
-        return $Output;
+        return ['status' => 'successful', 'msg' => null];
     }
 
     public function resetUsage(array $vars)
     {
-        $username = $vars['username'];
-        $panel = $vars['panel'];
-        $reset = ResetUserDataUsage($username, $panel['name_panel']);
-        if (!empty($reset['status']) && $reset['status'] != 200) {
-            return array(
-                'status' => false,
-                'msg' => 'error code : ' . $reset['status']
-            );
-        } elseif (!empty($reset['error'])) {
-            return array(
-                'status' => false,
-                'msg' => 'error  : ' . $reset['error']
-            );
+        $response = ResetUserDataUsage($vars['username'], $vars['panel']['name_panel']);
+        $body = json_decode($response['body'] ?? '', true);
+        if (!empty($response['error']) || ($response['status'] !== 204 && !$this->validUser($body, $vars['username']))) {
+            return $this->failure($response, true, true);
         }
-        $reset = json_decode($reset['body'], true);
-        if (!empty($reset['detail'])) {
-            return array(
-                'status' => false,
-                'msg' => $reset['detail']
-            );
-        }
-        return array(
-            'status' => true,
-            'msg' => 'successful'
-        );
+        return ['status' => true, 'msg' => 'successful'];
     }
 
     public function extendService(array $vars)
@@ -302,7 +229,7 @@ class MarzbanPanelDriver extends BasePanelDriver
         if ($invoice != false && $invoice['uuid'] != null) {
             $data['proxies'] = json_decode($invoice['uuid'], true);
         }
-        return $this->applyModify($username, $panel['name_panel'], $data);
+        return $this->Modifyuser($username, $panel['name_panel'], $data);
     }
 
     public function extraVolume(array $vars)
@@ -319,7 +246,7 @@ class MarzbanPanelDriver extends BasePanelDriver
         if ($invoice != false && $invoice['uuid'] != null) {
             $data['proxies'] = json_decode($invoice['uuid'], true);
         }
-        return $this->applyModify($username_account, $panel['name_panel'], $data);
+        return $this->Modifyuser($username_account, $panel['name_panel'], $data);
     }
 
     public function extraTime(array $vars)
@@ -336,6 +263,6 @@ class MarzbanPanelDriver extends BasePanelDriver
         if ($invoice != false && $invoice['uuid'] != null) {
             $data['proxies'] = json_decode($invoice['uuid'], true);
         }
-        return $this->applyModify($username_account, $panel['name_panel'], $data);
+        return $this->Modifyuser($username_account, $panel['name_panel'], $data);
     }
 }

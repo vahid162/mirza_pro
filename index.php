@@ -2079,8 +2079,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (($marzban_list_get['status'] ?? '') !== 'active') {
+        sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
+        return;
+    }
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "Unsuccessful") {
+    if (empty($DataUserOut['status']) || $DataUserOut['status'] === 'Unsuccessful') {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
@@ -2106,8 +2110,16 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    $DataUserOut = $ManagePanel->Revoke_sub($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "Unsuccessful") {
+    if (($marzban_list_get['status'] ?? '') !== 'active') {
+        sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
+        return;
+    }
+    try {
+        $DataUserOut = $ManagePanel->Revoke_sub($nameloc['Service_location'], $nameloc['username']);
+    } catch (Throwable $e) {
+        $DataUserOut = null;
+    }
+    if (!ManagePanel::hasDelivery($marzban_list_get, $DataUserOut)) {
         sendmessage($from_id, $textbotlang['users']['changeLink']['error'], null, 'HTML');
         return;
     }
@@ -2146,18 +2158,17 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    if ($marzban_list_get['status_extend'] == "off_extend") {
+    if (!$marzban_list_get || $marzban_list_get['status_extend'] == "off_extend") {
         sendmessage($from_id, $textbotlang['users']['extraVolume']['notSupportedPanel'], null, 'html');
         return;
     }
-    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "Unsuccessful") {
+    if (empty($DataUserOut['status']) || $DataUserOut['status'] === 'Unsuccessful') {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
     $eextraprice = json_decode($marzban_list_get['priceextravolume'], true);
-    $extrapricevalue = $eextraprice[$user['agent']];
+    $extrapricevalue = $eextraprice[$user['agent']] ?? 0;
     update("user", "Processing_value", $nameloc['id_invoice'], "id", $from_id);
     $textextra = sprintf($textbotlang['users']['extraVolume']['prompt'], $extrapricevalue);
     $bakinfos = json_encode([
@@ -2210,8 +2221,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (!$marzban_list_get || $marzban_list_get['status_extend'] === 'off_extend') {
+        sendmessage($from_id, $textbotlang['users']['sell']['purchaseError'], null, 'HTML');
+        return;
+    }
     $eextraprice = json_decode($marzban_list_get['priceextravolume'], true);
-    $extrapricevalue = $eextraprice[$user['agent']];
+    $extrapricevalue = $eextraprice[$user['agent']] ?? 0;
     if (intval($extrapricevalue) <= 0) {
         sendmessage($from_id, $textbotlang['users']['sell']['purchaseError'], null, 'HTML');
         return;
@@ -2330,107 +2345,70 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             'parse_mode' => "HTML"
         ]);
     }
-} elseif (preg_match('/changeloc_(\w+)/', $datain, $dataget)) {
-    $id_invoice = $dataget[1];
-    $limitchangeloc = json_decode($setting['limitnumber'], true);
-    if ($user['limitchangeloc'] > $limitchangeloc['all'] and intval($setting['statuslimitchangeloc']) == 1) {
+} elseif (preg_match('/^changeloc_(\w+)$/D', $datain, $dataget)) {
+    $nameloc = select("invoice", "*", "id_invoice", $dataget[1], "select");
+    if (!invoiceBelongsToUser($nameloc, $from_id)) return;
+    if (LocationTransfer::remaining($setting, $user)['all'] === 0) {
         sendmessage($from_id, $textbotlang['users']['changeLocation']['limitReached'], null, 'html');
         return;
     }
-    $nameloc = select("invoice", "*", "id_invoice", $id_invoice, "select");
-    if (!invoiceBelongsToUser($nameloc, $from_id)) {
+    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (!LocationTransfer::enabled($marzban_list_get)) {
+        sendmessage($from_id, $textbotlang['users']['featureUnavailable2'], null, 'html');
+        return;
+    }
+    $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+    if (($DataUserOut['status'] ?? '') !== 'active') {
+        $error = ($DataUserOut['status'] ?? '') === 'on_hold' ? $textbotlang['users']['changeLocation']['configUnused'] : $textbotlang['users']['status']['error'];
+        sendmessage($from_id, $error, null, 'html');
         return;
     }
     update("user", "Processing_value", $nameloc['id_invoice'], "id", $from_id);
-    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    if ($marzban_list_get['changeloc'] == "offchangeloc") {
-        sendmessage($from_id, $textbotlang['users']['featureUnavailable2'], null, 'html');
-        return;
-    }
-    $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "Unsuccessful" || $DataUserOut['status'] == "disabled") {
-        sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
-        return;
-    }
+    update("user", "Processing_value_one", "location_" . $message_id, "id", $from_id);
     Editmessagetext($from_id, $message_id, $textbotlang['textbot']['selectLocation'], $list_marzban_panel_userschange);
-} elseif (preg_match('/changelocselectlo-(\w+)/', $datain, $dataget)) {
-    update("user", "Processing_value_one", $dataget[1], "id", $from_id);
-    $limitchangeloc = json_decode($setting['limitnumber'], true);
-    $userlimitlast = $limitchangeloc['all'] - $user['limitchangeloc'];
-    $userlimitlastfree = $limitchangeloc['free'] - $user['limitchangeloc'];
-    if ($userlimitlastfree < 0)
-        $userlimitlastfree = 0;
-    $Pricechange = select("marzban_panel", "*", "code_panel", $dataget[1], "select")['priceChangeloc'];
-    $textchange = sprintf($textbotlang['users']['changeLocation']['confirmPrompt'], $Pricechange, $userlimitlast, $userlimitlastfree);
-    $keyboardextend = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['users']['changeLocation']['confirm'], 'callback_data' => "confirmchangeloccha_" . $user['Processing_value']],
-            ],
-            [
-                ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "product_" . $user['Processing_value']],
-            ]
-        ]
-    ]);
-    Editmessagetext($from_id, $message_id, $textchange, $keyboardextend);
-} elseif (preg_match('/confirmchangeloccha_(\w+)/', $datain, $dataget)) {
-    $id_invoice = $dataget[1];
-    $nameloc = select("invoice", "*", "id_invoice", $id_invoice, "select");
-    if (!invoiceBelongsToUser($nameloc, $from_id)) {
-        return;
-    }
-    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    $marzban_list_get_new = select("marzban_panel", "*", "code_panel", $user['Processing_value_one'], "select");
-    $limitchangeloc = json_decode($setting['limitnumber'], true);
-    $limitfree = true;
-    if ($user['limitchangeloc'] < $limitchangeloc['free'] and intval($setting['statuslimitchangeloc']) == 1) {
-        $limitfree = false;
-    }
-    if ($user['limitchangeloc'] >= $limitchangeloc['all'] and intval($setting['statuslimitchangeloc']) == 1) {
-        sendmessage($from_id, $textbotlang['users']['changeLocation']['limitReached'], null, 'html');
-        return;
-    }
-    if ($marzban_list_get_new['changeloc'] == "offchangeloc") {
-        sendmessage($from_id, $textbotlang['users']['featureUnavailable2'], null, 'html');
-        return;
-    }
-    if ($marzban_list_get_new == false) {
+} elseif (preg_match('/^(changelocselectlo-|confirmchangeloccha_)(\w+)$/D', $datain, $dataget)) {
+    $confirming = $dataget[1] === 'confirmchangeloccha_';
+    $pending = json_decode($user['Processing_value_one'] ?? '', true);
+    if ($confirming ? (($pending['nonce'] ?? '') !== $dataget[2] || !is_string($pending['new'] ?? null))
+        : $user['Processing_value_one'] !== 'location_' . $message_id) {
         sendmessage($from_id, $textbotlang['users']['genericRestart'], null, 'html');
         return;
     }
-    $Pricechange = $marzban_list_get_new['priceChangeloc'];
-    if ($nameloc['name_product'] == $textbotlang['users']['customSellVolume']['btnVolume'] || $nameloc['name_product'] == $textbotlang['users']['customSellVolume']['btnService']) {
-        $prodcut['code_product'] = $textbotlang['users']['customSellVolume']['btnVolume'];
-        $prodcut['inbounds'] = null;
-    } else {
-        $stmt = $pdo->prepare("SELECT * FROM product WHERE (Location = :service_location OR Location = '/all') AND agent= :agent AND name_product = :name_product");
-        $stmt->execute([
-            ':service_location' => $nameloc['Service_location'],
-            ':agent' => $user['agent'],
-            'name_product' => $nameloc['name_product']
-        ]);
-        $prodcut = $stmt->fetch(PDO::FETCH_ASSOC);
+    $nameloc = select("invoice", "*", "id_invoice", $user['Processing_value'], "select", ['cache' => false]);
+    if (!invoiceBelongsToUser($nameloc, $from_id)) return;
+    $limits = LocationTransfer::remaining($setting, $user);
+    if ($limits['all'] === 0) {
+        sendmessage($from_id, $textbotlang['users']['changeLocation']['limitReached'], null, 'html');
+        return;
     }
-    if (!empty($prodcut['inbounds'])) {
-        $marzban_list_get_new['inboundid'] = $prodcut['inbounds'];
-    }
-    if ($marzban_list_get_new['type'] == "Manualsale" && $marzban_list_get['url_panel'] == $marzban_list_get_new['url_panel']) {
+    $newCode = $confirming ? $pending['new'] : $dataget[2];
+    $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select", ['cache' => false]);
+    $marzban_list_get_new = select("marzban_panel", "*", "code_panel", $newCode, "select", ['cache' => false]);
+    $quote = LocationTransfer::quote($setting, $user, $nameloc, $marzban_list_get, $marzban_list_get_new);
+    if (!$quote || ($confirming && $pending !== $quote + ['nonce' => $dataget[2]])) {
         sendmessage($from_id, $textbotlang['users']['changeLocation']['notPossible'], null, 'html');
         return;
     }
+    $Pricechange = $quote['fee'];
+    if (!$confirming) {
+        $quote['nonce'] = bin2hex(random_bytes(12));
+        update('user', 'Processing_value_one', json_encode($quote, JSON_THROW_ON_ERROR), 'id', $from_id);
+        $textchange = sprintf($textbotlang['users']['changeLocation']['confirmPrompt'], $Pricechange,
+            $limits['all'] ?? $textbotlang['users']['status']['unlimited'], $limits['free']);
+        $keyboardextend = json_encode(['inline_keyboard' => [
+            [['text' => $textbotlang['users']['changeLocation']['confirm'], 'callback_data' => 'confirmchangeloccha_' . $quote['nonce']]],
+            [['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => 'product_' . $nameloc['id_invoice']]],
+        ]]);
+        Editmessagetext($from_id, $message_id, $textchange, $keyboardextend);
+        return;
+    }
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "on_hold") {
-        sendmessage($from_id, $textbotlang['users']['changeLocation']['configUnused'], null, 'html');
+    if (($DataUserOut['status'] ?? '') !== 'active') {
+        $error = ($DataUserOut['status'] ?? '') === 'on_hold' ? $textbotlang['users']['changeLocation']['configUnused'] : $textbotlang['users']['status']['error'];
+        sendmessage($from_id, $error, null, 'html');
         return;
     }
-    if ($DataUserOut['status'] != "active") {
-        sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
-        return;
-    }
-    if ($limitfree == false) {
-        $Pricechange = 0;
-    }
-    if ($user['Balance'] < $Pricechange && $user['agent'] != "n2" && $limitfree) {
+    if ($Pricechange > 0 && $user['Balance'] < $Pricechange && $user['agent'] !== 'n2') {
         $marzbandirectpay = config_get('shop', "statusdirectpabuy");
         if ($marzbandirectpay == "offdirectbuy") {
             $minbalance = number_format(json_decode(config_get('pay', "minbalance"), true)[$user['agent']]);
@@ -2446,29 +2424,41 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             step('getprice', $from_id);
             return;
         } else {
-            if (intval($user['pricediscount']) != 0) {
-                $result = ($Pricechange * $user['pricediscount']) / 100;
-                $Pricechange = $Pricechange - $result;
-                sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
-            }
-            if (intval($Pricechange) != 0) {
-                $Balance_prim = $Pricechange - $user['Balance'];
-                update("user", "Processing_value", $Balance_prim, "id", $from_id);
-                Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['noCredit'], $step_payment);
-                step('get_step_payment', $from_id);
-                return;
-            }
+            update('user', 'Processing_value', $Pricechange - $user['Balance'], 'id', $from_id);
+            update('user', 'Processing_value_one', '0', 'id', $from_id);
+            Editmessagetext($from_id, $message_id, $textbotlang['users']['sell']['noCredit'], $step_payment);
+            step('get_step_payment', $from_id);
+            return;
         }
     }
-    if (intval($user['pricediscount']) != 0 and intval($Pricechange) != 0) {
-        $result = ($Pricechange * $user['pricediscount']) / 100;
-        $Pricechange = $Pricechange - $result;
-        sendmessage($from_id, sprintf($textbotlang['users']['Discount']['discountapplied'], $user['pricediscount']), null, 'HTML');
-    }
-    if (!deductBalance($user, $Pricechange)) {
+    $transfer = LocationTransfer::move($ManagePanel, $user, $nameloc, $marzban_list_get, $marzban_list_get_new,
+        $DataUserOut, $Pricechange, (string) $username);
+    if (($transfer['error'] ?? '') === 'balance') {
         sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
         return;
     }
+    if (!empty($transfer['error']) || $transfer['cleanup_pending']) {
+        $reason = ($transfer['error'] ?? 'source_cleanup_pending') . ' order=' . (int) ($transfer['id'] ?? 0);
+        error_log('Location transfer ' . $reason);
+        if (!empty($setting['Channel_Report'])) {
+            telegram('sendmessage', [
+                'chat_id' => $setting['Channel_Report'],
+                'message_thread_id' => $errorreport,
+                'text' => sprintf($textbotlang['Admin']['reportgroup']['errorChangeLocation'], $reason, $from_id,
+                    $username, $marzban_list_get['name_panel'], $marzban_list_get_new['name_panel']),
+                'parse_mode' => 'HTML',
+            ]);
+        }
+        if (!empty($transfer['error'])) {
+            sendmessage($from_id, $textbotlang['users']['sell']['errorConfig'], $keyboard, 'HTML');
+            return;
+        }
+    }
+    $dataoutput = $transfer['created'];
+    $data_limit = $transfer['remaining'];
+    $expirationDate = $DataUserOut['expire'] ? jdate('Y/m/d', $DataUserOut['expire']) : $textbotlang['users']['status']['unlimited'];
+    $day = $DataUserOut['expire'] ? floor(($DataUserOut['expire'] - time()) / 86400) . $textbotlang['users']['status']['day'] : $textbotlang['users']['status']['unlimited'];
+    $RemainingVolume = $data_limit ? formatBytes($data_limit) : $textbotlang['common']['labels']['unlimitedShort'];
     $keyboardextend = json_encode([
         'inline_keyboard' => [
             [
@@ -2476,72 +2466,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             ]
         ]
     ]);
-    $value = json_encode(array(
-        "old_panel" => $marzban_list_get['code_panel'],
-        "new_panel" => $marzban_list_get_new['code_panel'],
-        "volume" => $DataUserOut['data_limit'],
-        "used_traffic" => $DataUserOut['used_traffic'],
-        "expire" => $DataUserOut['expire'],
-        "stateus" => $DataUserOut['status']
-    ));
-    $stmt = $pdo->prepare("INSERT IGNORE INTO service_other (id_user, username,value,type,time,price) VALUES (?, ?, ?, ?,?,?)");
-    $dateacc = date('Y/m/d H:i:s');
-    $type = "change_location";
-    $stmt->execute([$from_id, $nameloc['username'], $value, $type, $dateacc, $Pricechange]);
-    if ($DataUserOut['data_limit'] == 0 || $DataUserOut['data_limit'] == null) {
-        $data_limit = 0;
-    } else {
-        $data_limit = $DataUserOut['data_limit'] - $DataUserOut['used_traffic'];
-    }
-    $datac = array(
-        'expire' => $DataUserOut['expire'],
-        'data_limit' => $data_limit,
-        'from_id' => $from_id,
-        'username' => $username,
-        'type' => 'usertest'
-    );
-    $expirationDate = $DataUserOut['expire'] ? jdate('Y/m/d', $DataUserOut['expire']) : $textbotlang['users']['status']['unlimited'];
-    $timeDiff = $DataUserOut['expire'] - time();
-    $day = $DataUserOut['expire'] ? floor($timeDiff / 86400) . $textbotlang['users']['status']['day'] : $textbotlang['users']['status']['unlimited'];
-    $output = $DataUserOut['data_limit'] - $DataUserOut['used_traffic'];
-    $RemainingVolume = $DataUserOut['data_limit'] ? formatBytes($output) : $textbotlang['common']['labels']['unlimitedShort'];
-    if ($marzban_list_get['url_panel'] == $marzban_list_get_new['url_panel']) {
-        $ManagePanel->RemoveUser($nameloc['Service_location'], $nameloc['username']);
-        $dataoutput = $ManagePanel->createUser($marzban_list_get_new['name_panel'], "usertest", $DataUserOut['username'], $datac);
-        if ($dataoutput['username'] == null) {
-            addBalance($from_id, $Pricechange);
-            $dataoutput['msg'] = json_encode($dataoutput['msg']);
-            sendmessage($from_id, $textbotlang['users']['sell']['errorConfig'], $keyboard, 'HTML');
-            $texterros = sprintf($textbotlang['Admin']['reportgroup']['errorChangeLocation'], $dataoutput['msg'], $from_id, $username, $marzban_list_get['name_panel'], $marzban_list_get_new['name_panel']);
-            if (strlen($setting['Channel_Report']) > 0) {
-                telegram('sendmessage', [
-                    'chat_id' => $setting['Channel_Report'],
-                    'message_thread_id' => $errorreport,
-                    'text' => $texterros,
-                    'parse_mode' => "HTML"
-                ]);
-            }
-            return;
-        }
-    } else {
-        $dataoutput = $ManagePanel->createUser($marzban_list_get_new['name_panel'], "usertest", $DataUserOut['username'], $datac);
-        if ($dataoutput['username'] == null) {
-            addBalance($from_id, $Pricechange);
-            $dataoutput['msg'] = json_encode($dataoutput['msg']);
-            sendmessage($from_id, $textbotlang['users']['sell']['errorConfig'], $keyboard, 'HTML');
-            $texterros = sprintf($textbotlang['Admin']['reportgroup']['errorChangeLocation'], $dataoutput['msg'], $from_id, $username, $marzban_list_get['name_panel'], $marzban_list_get_new['name_panel']);
-            if (strlen($setting['Channel_Report']) > 0) {
-                telegram('sendmessage', [
-                    'chat_id' => $setting['Channel_Report'],
-                    'message_thread_id' => $errorreport,
-                    'text' => $texterros,
-                    'parse_mode' => "HTML"
-                ]);
-            }
-            return;
-        }
-        $ManagePanel->RemoveUser($nameloc['Service_location'], $nameloc['username']);
-    }
     $output_config_link = "";
     if ($marzban_list_get_new['sublink'] == "onsublink") {
         $output_config_link = $dataoutput['subscription_url'];
@@ -2553,13 +2477,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
         }
     }
-    $limitnew = $user['limitchangeloc'] + 1;
-    update("user", "limitchangeloc", $limitnew, "id", $from_id);
-    $textchangeloc = sprintf($textbotlang['users']['changeLocation']['success'], $marzban_list_get_new['name_panel'], $nameloc['username'], $RemainingVolume, $expirationDate, $day, $output_config_link);
-    update("invoice", "Service_location", $marzban_list_get_new['name_panel'], "username", $nameloc['username']);
-    if ($marzban_list_get_new['inboundid'] != null) {
-        update("invoice", "inboundid", $marzban_list_get_new['inboundid'], "username", $nameloc['username']);
-    }
+    $textchangeloc = sprintf($textbotlang['users']['changeLocation']['success'], $marzban_list_get_new['name_panel'], $nameloc['username'], $RemainingVolume, $expirationDate, $day, htmlspecialchars($output_config_link, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
     Editmessagetext($from_id, $message_id, $textchangeloc, $keyboardextend);
     sendWireguardFiles($from_id, $dataoutput['wireguard'] ?? [], $nameloc['username']);
     $balanceformatsell = number_format(select("user", "Balance", "id", $from_id, "select")['Balance'], 0);
@@ -2703,12 +2621,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
-    if ($marzban_list_get['status_extend'] == "off_extend") {
+    if (!$marzban_list_get || $marzban_list_get['status_extend'] == "off_extend") {
         sendmessage($from_id, $textbotlang['users']['extraTime']['notSupportedPanel'], null, 'html');
         return;
     }
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if ($DataUserOut['status'] == "Unsuccessful") {
+    if (empty($DataUserOut['status']) || $DataUserOut['status'] === 'Unsuccessful') {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
@@ -2717,7 +2635,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $eextraprice = json_decode($marzban_list_get['priceextratime'], true);
-    $extratimepricevalue = $eextraprice[$user['agent']];
+    $extratimepricevalue = $eextraprice[$user['agent']] ?? 0;
     update("user", "Processing_value", $nameloc['id_invoice'], "id", $from_id);
     $textextra = sprintf($textbotlang['users']['extraTime']['prompt'], $extratimepricevalue);
     $bakinfos = json_encode([
@@ -2744,7 +2662,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $eextraprice = json_decode($marzban_list_get['priceextravolume'], true);
-    $extrapricevalue = $eextraprice[$user['agent']];
+    $extrapricevalue = $eextraprice[$user['agent']] ?? 0;
     $priceextratime = $extratimepricevalue * $text;
     $keyboardsetting = json_encode([
         'inline_keyboard' => [
@@ -2768,8 +2686,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         return;
     }
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (!$marzban_list_get || $marzban_list_get['status_extend'] === 'off_extend') {
+        sendmessage($from_id, $textbotlang['users']['sell']['purchaseError'], null, 'HTML');
+        return;
+    }
     $eextraprice = json_decode($marzban_list_get['priceextratime'], true);
-    $extratimepricevalue = $eextraprice[$user['agent']];
+    $extratimepricevalue = $eextraprice[$user['agent']] ?? 0;
     if (intval($extratimepricevalue) <= 0) {
         sendmessage($from_id, $textbotlang['users']['sell']['purchaseError'], null, 'HTML');
         return;

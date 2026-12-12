@@ -11,7 +11,7 @@ class ManagePanel
         if (!is_array($result) || ($panel['type'] != "x-ui_single" && !($panel['type'] == "marzban" && $panel['version_panel'] == "1"))) {
             return $result;
         }
-        $isWireguard = fn($link) => stripos(trim((string) $link), 'wireguard://') === 0;
+        $isWireguard = fn($link) => is_string($link) && stripos(trim($link), 'wireguard://') === 0;
         $result['wireguard'] = [];
         foreach (['configs', 'links'] as $key) {
             if (is_array($result[$key] ?? null)) {
@@ -20,6 +20,27 @@ class ManagePanel
             }
         }
         return $result;
+    }
+    public static function hasDelivery(array $panel, mixed $result): bool
+    {
+        if (($result['status'] ?? '') !== 'successful' || !empty($result['outcome_unknown'])) {
+            return false;
+        }
+        $subscription = ($panel['sublink'] ?? '') === 'onsublink';
+        $configs = ($panel['config'] ?? '') === 'onconfig';
+        if ($subscription && (!is_string($result['subscription_url'] ?? null)
+            || !preg_match('~^https?://[^/\s]+~i', $result['subscription_url']))) {
+            return false;
+        }
+        foreach (['configs', 'wireguard'] as $field) {
+            if ($field === 'configs' && !$configs) continue;
+            $links = $field === 'wireguard' ? ($result[$field] ?? []) : ($result[$field] ?? null);
+            if (!is_array($links)) return false;
+            foreach ($links as $link) {
+                if (!is_string($link) || trim($link) === '') return false;
+            }
+        }
+        return $subscription || ($configs && !empty($result['configs'])) || !empty($result['wireguard']);
     }
     function createUser($name_panel, $code_product, $usernameC, array $Data_Config)
     {
@@ -62,6 +83,10 @@ class ManagePanel
             }
             $Get_Data_Product['data_limit_reset'] = "no_reset";
         }
+        // A running service must retain its old deadline instead of a fresh trial period.
+        if (($Data_Config['type'] ?? '') === 'location_transfer') {
+            $Get_Data_Panel['on_hold_test'] = '0';
+        }
         $expire = $Data_Config['expire'];
         $data_limit = $Data_Config['data_limit'];
         $note = "{$Data_Config['from_id']} | {$Data_Config['username']} | {$Data_Config['type']}";
@@ -103,6 +128,9 @@ class ManagePanel
     {
         $Output = array();
         $Get_Data_Panel = select("marzban_panel", "*", "name_panel", $name_panel, "select");
+        if (empty($Get_Data_Panel['type'])) {
+            return ['status' => 'Unsuccessful', 'msg' => 'Panel Not Found'];
+        }
         $driver = PanelRegistry::driver($Get_Data_Panel['type'], $this);
         if ($driver !== null && ($result = $driver->revokeSub(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
             return $this->splitWireguardLinks($Get_Data_Panel, $result);
@@ -117,6 +145,9 @@ class ManagePanel
     {
         $Output = array();
         $Get_Data_Panel = select("marzban_panel", "*", "name_panel", $name_panel, "select");
+        if (empty($Get_Data_Panel['type'])) {
+            return ['status' => 'Unsuccessful', 'msg' => 'Panel Not Found'];
+        }
         $driver = PanelRegistry::driver($Get_Data_Panel['type'], $this);
         if ($driver !== null && ($result = $driver->remove(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
             return $result;
@@ -130,6 +161,9 @@ class ManagePanel
     function Modifyuser($username, $name_panel, $config = array())
     {
         $Get_Data_Panel = select("marzban_panel", "*", "name_panel", $name_panel, "select");
+        if (empty($Get_Data_Panel['type'])) {
+            return ['status' => false, 'msg' => 'Panel Not Found'];
+        }
         $driver = PanelRegistry::driver($Get_Data_Panel['type'], $this);
         if ($driver !== null && ($result = $driver->modify(get_defined_vars())) !== BasePanelDriver::UNSUPPORTED) {
             return $result;
@@ -139,6 +173,9 @@ class ManagePanel
     {
         $DataUserOut = $this->DataUser($name_panel, $username);
         $Get_Data_Panel = select("marzban_panel", "*", "name_panel", $name_panel, "select");
+        if (empty($Get_Data_Panel['type'])) {
+            return ['status' => 'Unsuccessful', 'msg' => 'Panel Not Found'];
+        }
         if ($DataUserOut['status'] == "Unsuccessful") {
             return array(
                 'status' => 'Unsuccessful',
@@ -156,7 +193,7 @@ class ManagePanel
             return $result;
         }
 
-        return $Output;
+        return ['status' => 'Unsuccessful', 'msg' => 'Unsupported status change'];
     }
     function ResetUserDataUsage($username, $name_panel)
     {
@@ -363,5 +400,221 @@ class ManagePanel
             );
         }
         return $extra_time;
+    }
+}
+
+/**
+ * Transfer a single invoice. Panel calls never run inside a database transaction.
+ * A pending service_other row is the recovery record if a worker stops mid-transfer.
+ */
+final class LocationTransfer
+{
+    private static function endpoint(string $url): ?string
+    {
+        $parts = parse_url(trim($url));
+        if (empty($parts['host']) || !in_array(strtolower($parts['scheme'] ?? ''), ['https', 'http'], true)) {
+            return null;
+        }
+        $port = $parts['port'] ?? null;
+        $suffix = in_array($port, [null, 80, 443], true) ? '' : ':' . $port;
+        return strtolower(rtrim($parts['host'], '.')) . $suffix . rtrim($parts['path'] ?? '', '/');
+    }
+
+    public static function enabled(mixed $panel): bool
+    {
+        return ($panel['status'] ?? '') === 'active' && ($panel['changeloc'] ?? '') === 'onchangeloc'
+            && !empty($panel['name_panel']) && !empty($panel['code_panel']) && !empty($panel['type'])
+            // Manual stock and WGDashboard mutate records by username during creation.
+            && !in_array($panel['type'], ['Manualsale', 'WGDashboard', 'ibsng', 'mikrotik'], true)
+            && self::endpoint($panel['url_panel'] ?? '') !== null;
+    }
+
+    public static function remaining(array $setting, array $user): array
+    {
+        if ((int) ($setting['statuslimitchangeloc'] ?? 0) !== 1) {
+            return ['all' => null, 'free' => 0];
+        }
+        $limits = json_decode($setting['limitnumber'] ?? '', true);
+        $used = max(0, (int) ($user['limitchangeloc'] ?? 0));
+        $all = max(0, (int) ($limits['all'] ?? 0) - $used);
+        return ['all' => $all, 'free' => min($all, max(0, (int) ($limits['free'] ?? 0) - $used))];
+    }
+
+    public static function quote(array $setting, array $user, array $invoice, mixed $source, mixed $target): ?array
+    {
+        global $pdo;
+        $limits = self::remaining($setting, $user);
+        // Older installations store NULL instead of the current zero default.
+        $rate = $target['priceChangeloc'] ?? 0;
+        if (!self::enabled($source) || !self::enabled($target) || $limits['all'] === 0
+            || !invoiceBelongsToUser($invoice, $user['id']) || empty($invoice['username'])
+            || !in_array($invoice['Status'], ['active', 'sendedwarn', 'send_on_hold'], true)
+            || $invoice['Service_location'] !== $source['name_panel']
+            || $source['code_panel'] === $target['code_panel'] || $source['name_panel'] === $target['name_panel']
+            || self::endpoint($source['url_panel']) === self::endpoint($target['url_panel'])
+            || !in_array($target['agent'] ?? '', ['all', $user['agent']], true)
+            || !is_numeric($rate) || $rate < 0 || $rate > PHP_INT_MAX / 100) {
+            return null;
+        }
+        $hidden = empty($target['hide_user']) ? [] : json_decode($target['hide_user'], true);
+        if (!is_array($hidden) || in_array($user['id'], $hidden)) {
+            return null;
+        }
+        if (is_numeric($target['limit_panel'] ?? null)) {
+            $count = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Service_location = ?
+                AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold')");
+            $count->execute([$target['name_panel']]);
+            if ($count->fetchColumn() >= (int) $target['limit_panel']) return null;
+        }
+        $discount = max(0, min(100, (int) ($user['pricediscount'] ?? 0)));
+        $fee = $limits['free'] > 0 ? 0 : (int) round($rate * (100 - $discount) / 100);
+        return [
+            'invoice' => $invoice['id_invoice'],
+            'old' => $source['code_panel'],
+            'new' => $target['code_panel'],
+            'fee' => $fee,
+            'binding' => hash('sha256', json_encode([$invoice['username'], $source['name_panel'], $source['url_panel'],
+                $target['name_panel'], $target['url_panel'], $source['type'], $target['type']], JSON_THROW_ON_ERROR)),
+        ];
+    }
+
+    private static function validAccount(mixed $account, string $username): bool
+    {
+        if (($account['status'] ?? '') !== 'active' || ($account['username'] ?? '') !== $username) return false;
+        foreach (['used_traffic', 'data_limit', 'expire'] as $field) {
+            if (!array_key_exists($field, $account)) return false;
+            $value = $account[$field];
+            if ($field !== 'used_traffic' && $value === null) continue;
+            if (!is_numeric($value) || $value < 0 || $value >= PHP_INT_MAX || (int) $value != $value) return false;
+        }
+        return (!$account['expire'] || $account['expire'] > time())
+            && (!$account['data_limit'] || $account['data_limit'] > $account['used_traffic']);
+    }
+
+    private static function refund(int $id, array $user, int $fee, bool $review): string
+    {
+        global $pdo;
+        try {
+            $pdo->beginTransaction();
+            $failed = $pdo->prepare("UPDATE service_other SET status='failed', output=?
+                WHERE id=? AND id_user=? AND type='location_transfer' AND status='pending'");
+            $failed->execute([$review ? 'destination_review' : 'create_failed', $id, $user['id']]);
+            if ($failed->rowCount() !== 1) throw new RuntimeException();
+            if ($fee > 0) {
+                $credit = $pdo->prepare('UPDATE user SET Balance = Balance + ? WHERE id = ?');
+                $credit->execute([$fee, $user['id']]);
+                if ($credit->rowCount() !== 1) throw new RuntimeException();
+            }
+            $pdo->commit();
+            clearSelectCache('user');
+            return $review ? 'destination_review' : 'create_failed';
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            return 'payment_review';
+        }
+    }
+
+    public static function move(ManagePanel $manager, array $user, array $invoice, array $source, array $target,
+        array $account, int $fee, string $telegramName): array
+    {
+        global $pdo;
+        $name = $invoice['username'];
+        if (!self::validAccount($account, $name)) return ['error' => 'invalid_source'];
+        $remaining = $account['data_limit'] ? (int) $account['data_limit'] - (int) $account['used_traffic'] : 0;
+        $data = ['expire' => (int) $account['expire'], 'data_limit' => $remaining,
+            'from_id' => $user['id'], 'username' => $telegramName, 'type' => 'location_transfer'];
+        $value = json_encode([
+            'id_invoice' => $invoice['id_invoice'], 'old_panel' => $source['code_panel'], 'new_panel' => $target['code_panel'],
+            'volume' => $account['data_limit'], 'used_traffic' => $account['used_traffic'], 'expire' => $account['expire'],
+            'stateus' => $account['status'], 'fee' => $fee,
+        ], JSON_THROW_ON_ERROR);
+
+        // Atomically consume the exact confirmation, reserve funds and record the operation.
+        try {
+            $pdo->beginTransaction();
+            $claim = $pdo->prepare("UPDATE user SET Processing_value_one='0'
+                WHERE id=? AND Processing_value=? AND Processing_value_one=?");
+            $claim->execute([$user['id'], $invoice['id_invoice'], $user['Processing_value_one']]);
+            if ($claim->rowCount() !== 1) {
+                $pdo->rollBack();
+                return ['error' => 'stale'];
+            }
+            $pending = $pdo->prepare("SELECT id FROM service_other WHERE id_user=? AND username=?
+                AND ((type='location_transfer' AND (status='pending' OR output='destination_review'))
+                OR (type='change_location' AND output='source_cleanup_pending')) LIMIT 1");
+            $pending->execute([$user['id'], $name]);
+            if ($existing = $pending->fetchColumn()) {
+                $pdo->rollBack();
+                return ['error' => 'review_pending', 'id' => $existing];
+            }
+            if (!deductBalance($user, $fee)) {
+                $pdo->rollBack();
+                return ['error' => 'balance'];
+            }
+            $insert = $pdo->prepare("INSERT INTO service_other (id_user, username, value, type, time, price, status, output)
+                VALUES (?, ?, ?, 'location_transfer', ?, '0', 'pending', 'destination_pending')");
+            $insert->execute([$user['id'], $name, $value, date('Y/m/d H:i:s')]);
+            $id = (int) $pdo->lastInsertId();
+            if ($id < 1) throw new RuntimeException();
+            $pdo->commit();
+            clearSelectCache('user');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            return ['error' => 'reservation_failed', 'id' => $id ?? 0];
+        }
+
+        $review = true;
+        try {
+            $created = $manager->createUser($target['name_panel'], 'usertest', $name, $data);
+            if (($created['username'] ?? '') !== $name || !ManagePanel::hasDelivery($target, $created)) {
+                $review = ($created['status'] ?? '') !== 'Unsuccessful' || !empty($created['outcome_unknown']);
+                throw new RuntimeException();
+            }
+            $verified = $manager->DataUser($target['name_panel'], $name);
+            if (!self::validAccount($verified, $name) || (int) $verified['data_limit'] !== $remaining
+                || (int) $verified['expire'] !== $data['expire']) {
+                throw new RuntimeException();
+            }
+
+            // The invoice and history become visible together. A failed switch keeps the source.
+            $pdo->beginTransaction();
+            $fields = 'Service_location=?';
+            $params = [$target['name_panel']];
+            if (array_key_exists('inboundid', $invoice) && isset($target['inboundid'])) {
+                $fields .= ', inboundid=?';
+                $params[] = $target['inboundid'];
+            }
+            $switch = $pdo->prepare("UPDATE invoice SET $fields
+                WHERE id_invoice=? AND id_user=? AND username=? AND Service_location=? AND Status=?");
+            $switch->execute([...$params, $invoice['id_invoice'], $user['id'], $name, $source['name_panel'], $invoice['Status']]);
+            if ($switch->rowCount() !== 1) throw new RuntimeException();
+            $count = $pdo->prepare("UPDATE user SET limitchangeloc=COALESCE(NULLIF(limitchangeloc, ''), 0)+1 WHERE id=?");
+            $count->execute([$user['id']]);
+            if ($count->rowCount() !== 1) throw new RuntimeException();
+            $paid = $pdo->prepare("UPDATE service_other SET type='change_location', status='paid', price=?, output='source_cleanup_pending'
+                WHERE id=? AND type='location_transfer' AND status='pending'");
+            $paid->execute([$fee, $id]);
+            if ($paid->rowCount() !== 1) throw new RuntimeException();
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            return ['error' => self::refund($id, $user, $fee, $review), 'id' => $id];
+        }
+        clearSelectCache('invoice');
+        clearSelectCache('user');
+
+        // Never replay an ambiguous remove. A durable marker survives failure or interruption.
+        $clean = false;
+        try {
+            $removed = $manager->RemoveUser($source['name_panel'], $name);
+            if (($removed['status'] ?? '') === 'successful' && empty($removed['outcome_unknown'])) {
+                $done = $pdo->prepare("UPDATE service_other SET output='' WHERE id=? AND output='source_cleanup_pending'");
+                $done->execute([$id]);
+                $clean = $done->rowCount() === 1;
+            }
+        } catch (Throwable $e) {
+            // The caller reports the order id, never panel responses or credentials.
+        }
+        return ['id' => $id, 'created' => $created, 'remaining' => $remaining, 'cleanup_pending' => !$clean];
     }
 }

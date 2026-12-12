@@ -11,7 +11,8 @@ if (PHP_SAPI !== 'cli') {
 }
 
 // Actual source runs in this namespace; unqualified cURL calls hit local stubs.
-foreach (['CURLOPT_URL', 'CURLOPT_HTTPGET', 'CURLOPT_RETURNTRANSFER', 'CURLOPT_TIMEOUT_MS', 'CURLOPT_HTTPHEADER', 'CURLINFO_HTTP_CODE'] as $i => $name) {
+foreach (['CURLOPT_URL', 'CURLOPT_CUSTOMREQUEST', 'CURLOPT_RETURNTRANSFER', 'CURLOPT_TIMEOUT_MS', 'CURLOPT_HTTPHEADER',
+    'CURLOPT_SSL_VERIFYPEER', 'CURLOPT_SSL_VERIFYHOST', 'CURLOPT_FOLLOWLOCATION', 'CURLINFO_HTTP_CODE'] as $i => $name) {
     if (!defined($name)) define($name, $i + 1);
 }
 class PDO { const FETCH_ASSOC = 2; const PARAM_STR = 2; }
@@ -56,12 +57,15 @@ function select($table, $fields = '*', $key = null, $value = null, $fetch = null
     if ($table === 'invoice') return ['username' => $value, 'Status' => 'active', 'id_user' => 'fixture-user', 'time_sell' => time() - 2 * 86400];
     throw new RuntimeException('Unexpected select in offline test');
 }
-function token_panel($code)
+function marzbanLogin($panel)
 {
+    $code = $panel['code_panel'];
     $GLOBALS['fixture']['current'] = $code;
     if (($GLOBALS['fixture']['throw'] ?? null) === $code) throw new RuntimeException('do-not-log-token https://never-request.invalid');
-    return $GLOBALS['fixture']['tokens'][$code] ?? null;
+    $token = $GLOBALS['fixture']['tokens'][$code] ?? null;
+    return isset($token['access_token']) ? $token : marzbanFailure('authentication_failed');
 }
+function usleep($duration) {}
 function curl_init() { return (object) ['options' => []]; }
 function curl_setopt($handle, $option, $value) { $handle->options[$option] = $value; return true; }
 function curl_exec($handle) { $GLOBALS['fixture']['requests']++; return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['body']; }
@@ -103,7 +107,12 @@ function check($condition, string $description): void
 }
 
 set_error_handler(static function ($code, $message, $file, $line) { throw new ErrorException($message, 0, $code, $file, $line); });
-eval('namespace MirzaPanelTest; ' . actualFunction(__DIR__ . '/../panels/Api/Marzban.php', 'getusers'));
+$request = file_get_contents(__DIR__ . '/../request.php');
+eval('namespace MirzaPanelTest; ' . substr($request, strpos($request, 'class CurlRequest')));
+foreach (['marzbanFailure', 'marzbanTransportError', 'marzbanAuthDenied', 'marzbanValidToken', 'marzbanCachedLogin',
+    'marzbanValidUrl', 'marzbanRequest', 'getusers'] as $function) {
+    eval('namespace MirzaPanelTest; ' . actualFunction(__DIR__ . '/../panels/Api/Marzban.php', $function));
+}
 $log = tempnam(sys_get_temp_dir(), 'mirza-panel-test-');
 ini_set('error_log', $log);
 $checks = 0;

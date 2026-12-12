@@ -7,7 +7,7 @@ class CurlRequest {
     private $timeout = null;
     private $authToken = null;
     private $cookie = null;
-    public function __construct($url) {
+    public function __construct($url, private bool $verifyTls = false) {
         global $request_exec_timeout;
         $this->url = $url;
         $this->timeout = $request_exec_timeout;
@@ -41,7 +41,11 @@ class CurlRequest {
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, strtoupper($method));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT_MS, $this->timeout);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $this->verifyTls);
+        if ($this->verifyTls) {
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        }
 
         $finalHeaders = $this->prepareHeaders();
         if (!empty($finalHeaders)) {
@@ -58,7 +62,16 @@ class CurlRequest {
         }
 
         $response = curl_exec($ch);
-        if (curl_errno($ch)) {
+        $errno = curl_errno($ch);
+        if ($errno) {
+            if ($this->verifyTls) {
+                return [
+                    'status' => curl_getinfo($ch, CURLINFO_HTTP_CODE) ?: null,
+                    'body' => null,
+                    'error' => 'curl_error',
+                    'curl_errno' => $errno,
+                ];
+            }
             $error = curl_error($ch);
             return [
                 'status' => null,

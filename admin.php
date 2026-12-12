@@ -2516,10 +2516,18 @@ elseif ($datain == "systemsms") {
     step('GetLocationEdit', $from_id);
 } elseif ($user['step'] == "GetLocationEdit") {
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $text, "select");
+    if (!is_array($marzban_list_get) || !isset($marzban_list_get['type'])) {
+        sendmessage($from_id, $textbotlang['users']['status']['infoUnavailable'], $json_list_marzban_panel, 'HTML');
+        return;
+    }
     if ($marzban_list_get['type'] == "marzban") {
         $Check_token = token_panel($marzban_list_get['code_panel'], false);
         if (isset($Check_token['access_token'])) {
             $System_Stats = Get_System_Stats($text);
+            if (!is_array($System_Stats) || !empty($System_Stats['error']) || !isset($System_Stats['version'])) {
+                sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], $panelOptions['marzban'], 'HTML');
+                return;
+            }
             if ($marzban_list_get['version_panel'] == "1") {
                 $active_users = $System_Stats['active_users']
                     ?? $System_Stats['users_active']
@@ -2531,10 +2539,10 @@ elseif ($datain == "systemsms") {
                     ?? $System_Stats['online_users']
                     ?? 0;
             }
-            $total_user = $System_Stats['total_user'];
-            $mem_total = formatBytes($System_Stats['mem_total']);
-            $mem_used = formatBytes($System_Stats['mem_used']);
-            $bandwidth = formatBytes($System_Stats['outgoing_bandwidth'] + $System_Stats['incoming_bandwidth']);
+            $total_user = $System_Stats['total_user'] ?? $System_Stats['total_users'] ?? 0;
+            $mem_total = formatBytes($System_Stats['mem_total'] ?? 0);
+            $mem_used = formatBytes($System_Stats['mem_used'] ?? 0);
+            $bandwidth = formatBytes((float) ($System_Stats['outgoing_bandwidth'] ?? 0) + (float) ($System_Stats['incoming_bandwidth'] ?? 0));
             $__q41 = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE (status = 'active' OR status = 'end_of_time'  OR status = 'end_of_volume' OR status = 'sendedwarn' OR Status = 'send_on_hold') AND Service_location = ? AND name_product != ?");
             $__q41->bindValue(1, $marzban_list_get['name_panel'], PDO::PARAM_STR);
             $__q41->bindValue(2, $textbotlang['common']['labels']['testServiceName'], PDO::PARAM_STR);
@@ -2620,7 +2628,7 @@ elseif ($datain == "systemsms") {
             if (isset($System_Stats['stats'])) {
                 $mem_total = round($System_Stats['stats']['system']['ram_total'], 2);
                 $mem_used = round($System_Stats['stats']['system']['ram_used'], 2);
-                $bandwidth = formatBytes($System_Stats['outgoing_bandwidth'] + $System_Stats['incoming_bandwidth']);
+                $bandwidth = formatBytes((float) ($System_Stats['outgoing_bandwidth'] ?? 0) + (float) ($System_Stats['incoming_bandwidth'] ?? 0));
                 $text_marzban = sprintf($textbotlang['Admin']['stats']['panelServer'], $mem_total, $mem_used, $marzban_list_get['agent']);
                 sendmessage($from_id, $text_marzban, $panelOptions['hiddify'], 'HTML');
             } elseif (isset($System_Stats['message']) && $System_Stats['message'] == "Unathorized") {
@@ -5354,12 +5362,17 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
         sendmessage($from_id, $textbotlang['Admin']['managepanel']['Inbound']['invalidProtocol'], null, 'HTML');
         return;
     }
-    $getinbounds = getinbounds($user['Processing_value'])[$text];
+    $getinbounds = getinbounds($user['Processing_value'])[$text] ?? null;
+    if (!is_array($getinbounds) || !$getinbounds) {
+        sendmessage($from_id, $textbotlang['users']['status']['infoUnavailable'], null, 'HTML');
+        return;
+    }
     $list_marzban_panel_inbounds = [
         'keyboard' => [],
         'resize_keyboard' => true,
     ];
     foreach ($getinbounds as $button) {
+        if (!is_string($button['tag'] ?? null)) continue;
         $list_marzban_panel_inbounds['keyboard'][] = [
             ['text' => $button['tag']]
         ];
@@ -5608,7 +5621,7 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
         return;
     }
     $node = json_decode($node['body'], true);
-    if (isset($node['uplink'])) {
+    if (isset($node['uplink'], $node['downlink'])) {
         $nodeusage = ['uplink' => $node['lifetime_uplink'] ?? $node['uplink'], 'downlink' => $node['lifetime_downlink'] ?? $node['downlink']];
     } else {
         $nodeusage = Get_usage_Nodes($user['Processing_value']);
@@ -5622,14 +5635,19 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
         }
         $nodeusage = json_decode($nodeusage['body'], true);
         foreach ($nodeusage['usages'] as $nodeusages) {
-            if ($nodeusages['node_id'] == $nodeid) {
+            if (($nodeusages['node_id'] ?? null) == $nodeid) {
                 $nodeusage = $nodeusages;
                 break;
             }
         }
     }
+    if (!is_numeric($nodeusage['downlink'] ?? null) || !is_numeric($nodeusage['uplink'] ?? null)
+        || !isset($node['name'], $node['address'], $node['port'], $node['api_port'], $node['usage_coefficient'], $node['status'])) {
+        sendmessage($from_id, $textbotlang['users']['status']['infoUnavailable'], null, 'HTML');
+        return;
+    }
     $sumvolume = formatBytes($nodeusage['downlink'] + $nodeusage['uplink']);
-    $textnode = sprintf($textbotlang['Admin']['node']['info'], $node['name'], $node['address'], $node['port'], $node['api_port'], $sumvolume, $node['usage_coefficient'], $node['xray_version'] ?? $node['core_version'], $node['status']);
+    $textnode = sprintf($textbotlang['Admin']['node']['info'], $node['name'], $node['address'], $node['port'], $node['api_port'], $sumvolume, $node['usage_coefficient'], $node['xray_version'] ?? $node['core_version'] ?? '-', $node['status']);
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
@@ -5668,7 +5686,11 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     $config = array(
         'usage_coefficient' => (float) $text
     );
-    Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    $nodeResult = Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    if (!mirzaNodeWriteSucceeded($nodeResult)) {
+        sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], null, 'HTML');
+        return;
+    }
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
@@ -5693,7 +5715,11 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     $config = array(
         'name' => $text
     );
-    Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    $nodeResult = Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    if (!mirzaNodeWriteSucceeded($nodeResult)) {
+        sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], null, 'HTML');
+        return;
+    }
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
@@ -5718,7 +5744,11 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     $config = array(
         'address' => $text
     );
-    Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    $nodeResult = Modifyuser_node($user['Processing_value'], $user['Processing_value_one'], $config);
+    if (!mirzaNodeWriteSucceeded($nodeResult)) {
+        sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], null, 'HTML');
+        return;
+    }
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
@@ -5729,7 +5759,11 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     sendmessage($from_id, $textbotlang['Admin']['node']['ipSaved'], $backinfoss, 'HTML');
     step('home', $from_id);
 } elseif ($datain == "reconnectnode") {
-    reconnect_node($user['Processing_value'], $user['Processing_value_one']);
+    $nodeResult = reconnect_node($user['Processing_value'], $user['Processing_value_one']);
+    if (!mirzaNodeWriteSucceeded($nodeResult)) {
+        sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], null, 'HTML');
+        return;
+    }
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
@@ -5740,7 +5774,11 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     $textnode = $textbotlang['Admin']['node']['reconnected'];
     Editmessagetext($from_id, $message_id, $textnode, $backinfoss);
 } elseif ($datain == "removenode") {
-    removenode($user['Processing_value'], $user['Processing_value_one']);
+    $nodeResult = removenode($user['Processing_value'], $user['Processing_value_one']);
+    if (!mirzaNodeWriteSucceeded($nodeResult)) {
+        sendmessage($from_id, $textbotlang['users']['status']['panelNotConnected'], null, 'HTML');
+        return;
+    }
     $backinfoss = json_encode([
         'inline_keyboard' => [
             [
