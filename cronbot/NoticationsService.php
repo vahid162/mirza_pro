@@ -7,11 +7,12 @@ require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../botapi.php';
 require_once __DIR__ . '/../panels.php';
 require_once __DIR__ . '/../function.php';
+require_once __DIR__ . '/../db/notification_scan.php';
 $textbotlang = languagechange();
 class ServiceMonitor
 {
     private $Panel;
-    private $pdo;
+    private NotificationScan $scan;
     private $setting;
     private $reportCron;
     private $text_Purchased_services;
@@ -22,89 +23,105 @@ class ServiceMonitor
     public function __construct()
     {
         global $pdo;
-        $this->pdo = $pdo;
+        $this->scan = new NotificationScan($pdo);
         $this->Panel = new ManagePanel();
         $this->reportCron = config_get('topic', "reportcron");
         $this->setting = config_all('setting');
-        $this->status_cron = json_decode($this->setting['cron_status'], true);
+        $this->status_cron = json_decode($this->setting['cron_status'] ?? '', true) ?: [];
         $this->textBotLang = languagechange(dirname(__DIR__));
         $this->text_Purchased_services = $this->textBotLang['textbot']['purchasedServices'] ?? '';
     }
 
     public function RunNotifactions()
     {
-        $invoices = $this->getActiveInvoices();
-        if ($invoices == false)
-            return;
-        $stmtCron = $this->pdo->prepare("UPDATE invoice SET time_cron = ? WHERE id_invoice = ?");
+        $deadline = hrtime(true) + 25_000_000_000;
+        $invoices = $this->scan->due($this->textBotLang['common']['labels']['testServiceName'], time());
+        $unavailable = [];
+        $failures = 0;
         foreach ($invoices as $invoice) {
-            if ($invoice['time_cron'] != null && (time() - $invoice['time_cron']) < 1600)
-                continue;
-            $stmtCron->execute([time(), $invoice['id_invoice']]);
-            clearSelectCache('invoice');
-            $check_send = json_decode($invoice['notifctions'], true);
-            $data = $this->processInvoice($invoice);
-            if (!is_array($data))
-                continue;
-            $result = false;
-            if (!$check_send['volume']) {
-                if ($this->status_cron['volume'])
-                    $result = $this->checkVolumeThreshold($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
+            // Bound new work. A network operation already in progress uses its driver timeout.
+            if (hrtime(true) >= $deadline) break;
+            $panelId = $invoice['monitor_panel'];
+            if (isset($unavailable[$panelId])) continue;
+            try {
+                if (!$this->scan->begin($invoice, time())) continue;
+                $name = $invoice['Service_location'];
+                $panel = select('marzban_panel', '*', 'name_panel', $name, 'select', ['cache' => false]);
+                if (($panel['status'] ?? '') !== 'active' || (string) $panel['id'] !== (string) $panelId) continue;
+                $user = select('user', '*', 'id', $invoice['id_user'], 'select', ['cache' => false]);
+                if (!$user) continue;
+                $info = $this->Panel->DataUser($name, $invoice['username']);
+                if (!$this->validRead($info, $invoice['username'])) {
+                    ++$failures;
+                    if (in_array($info['msg'] ?? '', ['timeout', 'curl_error', 'tls_verification_failed', 'bad_gateway',
+                        'authentication_failed', 'authorization_denied', 'upstream_tls_error'], true)) {
+                        $unavailable[$panelId] = true;
+                    }
+                    continue;
+                }
+                if (!$this->scan->success($invoice, time())) continue;
+                $this->processInvoice($invoice, $panel, $user, $info);
+            } catch (Throwable $e) {
+                ++$failures;
             }
-            if ($result)
-                $data['invoice'] = select("invoice", "*", "id_invoice", $invoice['id_invoice']);
-            if (!$check_send['time']) {
-                if ($this->status_cron['day'])
-                    $this->checkTimeExpiration($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
-            }
-            if ($this->status_cron['remove'])
-                $this->shouldRemoveService($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
-            if ($this->status_cron['remove_volume'])
-                $this->shouldRemoveServiceـvolume($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
-            if ($data['panel']['inboundstatus'] == "oninbounddisable" && $data['panel']['type'] == "marzban" && $data['panel']['version_panel'] != "1")
-                $this->active_inbound_expire($data['invoice'], $data['userData'], $data['panel']);
+        }
+        if ($failures) error_log('Notification scan incomplete for ' . $failures . ' invoice(s)');
+    }
+
+    private function validRead(mixed $info, string $username): bool
+    {
+        if (!is_array($info) || ($info['username'] ?? '') !== $username || !empty($info['error'])
+            || !in_array($info['status'] ?? '', ['active', 'disabled', 'expired', 'limited', 'on_hold'], true)) return false;
+        foreach (['data_limit', 'expire', 'used_traffic'] as $field) {
+            if (!array_key_exists($field, $info)) return false;
+            $value = $info[$field];
+            if ($value === null && ($field !== 'used_traffic' || empty($info['data_limit']))) continue;
+            if (!is_numeric($value) || !is_finite((float) $value) || $value < 0 || $value >= PHP_INT_MAX) return false;
+        }
+        return true;
+    }
+
+    private function processInvoice(array $invoice, array $panel, array $user, array $info): void
+    {
+        $username = $invoice['username'];
+        $flags = NotificationScan::flags($invoice);
+        if (!$flags['volume'] && !empty($this->status_cron['volume'])) {
+            $this->checkVolumeThreshold($invoice, $user, $info, $username);
+        }
+        if (!$flags['time'] && !empty($this->status_cron['day'])) {
+            $this->checkTimeExpiration($invoice, $user, $info, $username);
+        }
+        // Never repeat a previous write whose final outcome could not be established.
+        if (!empty($flags['panel_action_review'])) return;
+        if (!empty($this->status_cron['remove']) && $this->shouldRemoveService($invoice, $user, $info, $username)) return;
+        if (!empty($this->status_cron['remove_volume']) && $this->shouldRemoveServiceـvolume($invoice, $user, $info, $username, $panel)) return;
+        if (($panel['inboundstatus'] ?? '') === 'oninbounddisable' && $panel['type'] === 'marzban' && $panel['version_panel'] != '1') {
+            $this->active_inbound_expire($invoice, $info, $panel);
         }
     }
 
-
-    private function getActiveInvoices()
+    /** Persist the intent before panel writes and change local status only on explicit success. */
+    private function panelAction(array $invoice, string $action, callable $operation, array $changes): bool
     {
-        $time_hours = time() - 3600;
-        $QUERY = "SELECT * FROM invoice WHERE (Status = 'active' OR Status = 'end_of_time' OR Status = 'end_of_volume' OR Status = 'sendedwarn' OR Status = 'send_on_hold') AND name_product != :testName AND (time_cron <= :timeHours OR time_cron IS NULL) ORDER BY time_cron  LIMIT 30";
-        $stmt = $this->pdo->prepare($QUERY);
-        $stmt->execute([':testName' => $this->textBotLang['common']['labels']['testServiceName'], ':timeHours' => $time_hours]);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $flags = NotificationScan::flags($invoice);
+        if (!empty($flags['panel_action_review'])) return false;
+        $flags['panel_action_review'] = $action;
+        if (!$this->scan->save($invoice, $flags)) return false;
+        $result = $operation();
+        $success = $action === 'inbound' ? true : 'successful';
+        $failure = $action === 'inbound' ? false : 'Unsuccessful';
+        $status = $result['status'] ?? null;
+        if (!empty($result['outcome_unknown']) || !in_array($status, [$success, $failure], true)) {
+            error_log('Notification panel action requires review');
+            return false;
+        }
+        unset($flags['panel_action_review']);
+        $saved = $this->scan->save($invoice, $flags, $status === $success ? $changes : []);
+        if (!$saved || $status !== $success) error_log('Notification panel action was not confirmed');
+        return $saved && $status === $success;
     }
 
-    private function processInvoice($invoice)
-    {
-        $username = $invoice['username'];
-
-        // Get panel information
-        $panelInfo = select("marzban_panel", "*", "name_panel", $invoice['Service_location'], "select");
-        if (!$panelInfo)
-            return false;
-
-        if ($panelInfo['status'] == "disabled")
-            return false;
-        // Get user information
-        $user = select("user", "*", "id", $invoice['id_user'], "select");
-        if ($user == false)
-            return false;
-
-        // Get username data from panel
-        $userData = $this->Panel->DataUser($invoice['Service_location'], $username);
-        if (!$userData || $userData['status'] == "Unsuccessful")
-            return;
-        return [
-            'invoice' => $invoice,
-            'panel' => $panelInfo,
-            'user' => $user,
-            'userData' => $userData
-        ];
-    }
-
-    private function checkVolumeThreshold($invoice, $user, $userData, $username)
+    private function checkVolumeThreshold(&$invoice, $user, $userData, $username)
     {
         $remainingVolume = $userData['data_limit'] - $userData['used_traffic'];
         $volumeWarningThreshold = $this->setting['volumewarn'] * pow(1024, 3);
@@ -127,10 +144,9 @@ class ServiceMonitor
     }
     private function shouldRemoveService($invoice, $user, $userData, $username)
     {
-        if (!in_array($userData['status'], ['limited', 'expired']))
-            return false;
-        if (empty($userData['expire']))
-            return false;
+        if (!in_array($userData['status'], ['limited', 'expired'], true)
+            || empty($userData['expire']) || $userData['expire'] > time()
+            || !ctype_digit((string) ($this->setting['removedayc'] ?? ''))) return false;
         $timeService = $userData['expire'] - time();
         $daysRemaining = intval($timeService / 86400);
         $removalThreshold = intval("-" . $this->setting['removedayc']);
@@ -145,27 +161,21 @@ class ServiceMonitor
         ][$userData['status']];
         $remainingVolume = formatBytes($userData['data_limit'] - $userData['used_traffic']);
         if ($result) {
-            update("invoice", "status", "removeTime", "username", $username);
-            $this->Panel->RemoveUser($invoice['Service_location'], $username);
+            if (!$this->panelAction($invoice, 'removeTime', fn() => $this->Panel->RemoveUser($invoice['Service_location'], $username),
+                ['Status' => 'removeTime'])) return true;
             $message = sprintf($this->textBotLang['users']['notify']['serviceDeleted'], $invoice['username']);
             $reportMessage = sprintf($this->textBotLang['users']['notify']['deleteInfo'], $invoice['username'], $statusText, $daysRemaining, $remainingVolume);
             $this->send_notifactions($invoice, $user, $message, false, $invoice['bottype']);
             $this->sendReportNotification($reportMessage);
+            return true;
         }
     }
-    private function shouldRemoveServiceـvolume($invoice, $user, $userData, $username)
+    private function shouldRemoveServiceـvolume($invoice, $user, $userData, $username, $panel)
     {
-        if (!in_array($userData['status'], ['limited', 'expired']))
-            return false;
-        $panel = select("marzban_panel", "*", "name_panel", $invoice['Service_location'], "select");
-        if (!in_array($panel['type'], ["marzban", "x-ui_single"]))
-            return;
-        if (($userData['data_limit_reset'] ?? null) != "no_reset")
-            return;
-        if ($userData['status'] == "Unsuccessful")
-            return;
-        if (in_array($userData['status'], ['Unknown', 'active', 'on_hold', 'disabled', 'expired']))
-            return;
+        if ($userData['status'] !== 'limited' || !in_array($panel['type'], ['marzban', 'x-ui_single'], true)
+            || ($userData['data_limit_reset'] ?? null) !== 'no_reset'
+            || empty($userData['data_limit']) || $userData['used_traffic'] < $userData['data_limit']
+            || !ctype_digit((string) ($this->setting['cronvolumere'] ?? ''))) return false;
         if (empty($userData['online_at']) or $userData['online_at'] == null) {
             $timelastconect = 0;
         } else {
@@ -174,7 +184,7 @@ class ServiceMonitor
                 return;
             $timelastconect = (time() - $time) / 86400;
         }
-        if ($timelastconect == 0)
+        if ($timelastconect <= 0)
             return;
         $timeService = $userData['expire'] - time();
         $daysRemaining = intval($timeService / 86400);
@@ -190,32 +200,28 @@ class ServiceMonitor
         ][$userData['status']];
         $remainingVolume = formatBytes($userData['data_limit'] - $userData['used_traffic']);
         if ($result) {
-            update("invoice", "status", "removevolume", "username", $username);
-            $this->Panel->RemoveUser($invoice['Service_location'], $username);
+            if (!$this->panelAction($invoice, 'removevolume', fn() => $this->Panel->RemoveUser($invoice['Service_location'], $username),
+                ['Status' => 'removevolume'])) return true;
             $message = sprintf($this->textBotLang['users']['notify']['serviceDeleted2'], $username);
             $reportMessage = sprintf($this->textBotLang['users']['notify']['volumeDeleteInfo'], $username, $statusText, $daysRemaining, $remainingVolume, $userData['online_at']);
             $this->send_notifactions($invoice, $user, $message, false, $invoice['bottype']);
             $this->sendReportNotification($reportMessage);
+            return true;
         }
     }
     private function active_inbound_expire($invoice, $userData, $panel_info)
     {
-        if ($invoice['uuid'] != null || $userData['data_limit_reset'] != "no_reset" || !in_array($userData['status'], ['expired', 'limited']))
-            return;
-        $inbound = explode("*", $panel_info['inbound_deactive']);
-        $proxies = [];
-        $proxies[$inbound[0]] = new stdClass();
-        ;
-        $inbounds[$inbound[0]][] = $inbound[1];
-        $configs = array(
-            "proxies" => $proxies,
-            "inbounds" => $inbounds
-        );
-        $modify = $this->Panel->Modifyuser($invoice['username'], $panel_info['name_panel'], $configs);
-        if (!empty($modify['status']))
-            update("invoice", "uuid", json_encode($userData['uuid']), "id_invoice", $invoice['id_invoice']);
+        if ($invoice['uuid'] != null || ($userData['data_limit_reset'] ?? '') !== 'no_reset'
+            || empty($userData['uuid']) || !is_array($userData['uuid'])
+            || !in_array($userData['status'], ['expired', 'limited'], true)) return;
+        $inbound = explode('*', $panel_info['inbound_deactive'] ?? '', 2);
+        if (empty($inbound[0]) || empty($inbound[1])) return;
+        $configs = ['proxies' => [$inbound[0] => new stdClass()], 'inbounds' => [$inbound[0] => [$inbound[1]]]];
+        $this->panelAction($invoice, 'inbound',
+            fn() => $this->Panel->Modifyuser($invoice['username'], $panel_info['name_panel'], $configs),
+            ['uuid' => json_encode($userData['uuid'], JSON_THROW_ON_ERROR)]);
     }
-    private function checkTimeExpiration($invoice, $user, $userData, $username)
+    private function checkTimeExpiration(&$invoice, $user, $userData, $username)
     {
         $validStatuses = ['expired', 'on_hold', 'limited'];
         if (in_array($userData['status'], $validStatuses))
@@ -279,12 +285,11 @@ class ServiceMonitor
         ]);
     }
 
-    private function updateInvoiceStatus($type, $invoice)
+    private function updateInvoiceStatus($type, &$invoice)
     {
-        $data = json_decode($invoice['notifctions'], true);
-        $data[$type] = true;
-        $data = json_encode($data);
-        update("invoice", "notifctions", $data, "id_invoice", $invoice['id_invoice']);
+        $flags = NotificationScan::flags($invoice);
+        $flags[$type] = true;
+        $this->scan->save($invoice, $flags);
     }
 }
 

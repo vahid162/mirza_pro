@@ -1732,10 +1732,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     step('getcodesellDiscountextend', $from_id);
     deletemessage($from_id, $message_id);
 } elseif ($user['step'] == "getcodesellDiscountextend") {
-    cancelPendingGatewayOrders($from_id);
     $userdate = json_decode($user['Processing_value'], true);
+    if (empty($userdate['id_invoice']) || empty($userdate['code_product'])) return;
     $nameloc = select("invoice", "*", "id_invoice", $userdate['id_invoice'], "select");
+    if (!invoiceBelongsToUser($nameloc,$from_id)) return;
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $nameloc['Service_location'], "select");
+    if (!$marzban_list_get) return;
     if (!rowExists("discountsell", "codeDiscount", $text)) {
         sendmessage($from_id, $textbotlang['users']['Discount']['notcode'], $backuser, 'HTML');
         return;
@@ -1752,12 +1754,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $stmt->bindParam(':code', $text, PDO::PARAM_STR);
     $stmt->execute();
     $Checkcodesql = $stmt->rowCount();
-    if (intval($SellDiscountlimit['time']) != 0 and time() >= intval($SellDiscountlimit['time'])) {
-        sendmessage($from_id, $textbotlang['users']['Discount']['expired'], null, 'HTML');
-        return;
-    }
     if ($SellDiscountlimit == 0) {
         sendmessage($from_id, $textbotlang['users']['Discount']['invalidCode'], null, 'HTML');
+        return;
+    }
+    if (intval($SellDiscountlimit['time']) != 0 and time() >= intval($SellDiscountlimit['time'])) {
+        sendmessage($from_id, $textbotlang['users']['Discount']['expired'], null, 'HTML');
         return;
     }
     if (($SellDiscountlimit['limitDiscount'] <= $SellDiscountlimit['usedDiscount'])) {
@@ -4269,7 +4271,6 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     step('getcodesellDiscount', $from_id);
     deletemessage($from_id, $message_id);
 } elseif ($user['step'] == "getcodesellDiscount") {
-    cancelPendingGatewayOrders($from_id);
     $userdate = json_decode($user['Processing_value'], true);
     if (!isset($userdate['name_panel'])) {
         sendmessage($from_id, $textbotlang['users']['sell']['restartFromStart'], $keyboard, 'HTML');
@@ -4281,6 +4282,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $stmt->execute();
     $info_product = $stmt->fetch(PDO::FETCH_ASSOC);
     $marzban_list_get = select("marzban_panel", "*", "name_panel", $userdate['name_panel'], "select");
+    if (!$info_product || !$marzban_list_get) return;
     if (!rowExists("discountsell", "codeDiscount", $text)) {
         sendmessage($from_id, $textbotlang['users']['Discount']['notcode'], $backuser, 'HTML');
         return;

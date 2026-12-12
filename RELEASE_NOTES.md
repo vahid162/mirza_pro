@@ -1,8 +1,8 @@
-# Mirza Pro 0.9.8
+# Mirza Pro 0.9.9
 
-- Claim each verified payment once, binding the provider, amount, owner and pending order. Keep uncertain results in review for reconciliation. Never retry a panel write on timeout.
-- Store the Stars quote at creation. Unpaid Stars links created before this change need a fresh checkout. Validate receipt ownership and prevent duplicate decisions.
-- Reserve a discount with its order and release it exactly once on a confirmed failure. Protect wallet renewals, gifts and add-ons from duplicate debits. Preserve transaction history during maintenance.
-- Review processing, fulfilling and review states against gateway and panel records before manual settlement. No database migration or new cron entry.
+- Filter missing, inactive and ambiguous panels before allocating at most 30 notification checks. Rotate between eligible panels. Record retry times separately from successful reads, with bounded backoff.
+- Require confirmed panel reads before changing invoice states. Keep uncertain mutations visible for review and preserve invoice history.
+- Leave reservations intact during unvalidated discount previews and reject expired contexts.
+- Record job duration, last success, last failure and two weeks of daily counts in the existing private dispatcher status. No schema change, new cron line or data deletion.
 
 Use the hosting ZIP and verify its SHA-256 file. Preserve config.php, runtime storage, queues and language overrides. Exclude install/ from running sites. Keep the existing CLI dispatcher. Back up files and MySQL and test recovery before switching. Upgrades from earlier than Mirza Pro 0.9.5 also require the 0.9.5 database migration.

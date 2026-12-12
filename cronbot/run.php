@@ -19,20 +19,28 @@ if (!flock($lockFh, LOCK_EX | LOCK_NB)) {
 }
 
 $slotFh = mirza_cron_try_host_slot(3, 2);
-$scorestatus = null;
 $cronStatusFile = dirname($cronbotDir) . '/storage/cron_status.json';
-$cronStatus = json_decode((string) @file_get_contents($cronStatusFile), true) ?: [];
+$previous = is_file($cronStatusFile) ? json_decode((string) @file_get_contents($cronStatusFile), true) : [];
+$jobs = mirza_cron_jobs();
+$priorJobs = is_array($previous['jobs'] ?? null) ? $previous['jobs'] : [];
+$cronStatus = ['jobs' => array_intersect_key(array_filter($priorJobs, 'is_array'), array_column($jobs, null, 'job'))];
 $cronStatus['dispatcher'] = time();
 $dispatchNow = new DateTimeImmutable('now');
 $cronStatus['php_cli'] = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
 $cronStatus['pdo_mysql'] = extension_loaded('pdo_mysql');
 
+$runningJob = null;
+register_shutdown_function(static function () use (&$runningJob, &$cronStatus, $cronStatusFile) {
+    // exit() and fatal errors can bypass the normal finally block.
+    if (!$runningJob) return;
+    [$name, $start, $ticks] = $runningJob;
+    $cronStatus['jobs'][$name] = mirza_cron_result($cronStatus['jobs'][$name] ?? [], $start, time(), hrtime(true) - $ticks, 'interrupted');
+    mirza_cron_store_status($cronStatusFile, $cronStatus);
+});
+
 try {
-    foreach ($cronStatus['pdo_mysql'] ? mirza_cron_jobs() : [] as $job) {
+    foreach ($cronStatus['pdo_mysql'] ? $jobs : [] as $job) {
         $script = $cronbotDir . '/' . $job['job'] . '.php';
-        if (!is_file($script)) {
-            continue;
-        }
 
         if (!mirza_cron_is_due($job['schedule'], $dispatchNow)) {
             continue;
@@ -42,32 +50,39 @@ try {
             continue;
         }
 
-        if ($job['job'] === 'lottery') {
-            if ($scorestatus === null) {
+        $jobError = null;
+        $jobStart = time();
+        $jobTicks = hrtime(true);
+        $runningJob = [$job['job'], $jobStart, $jobTicks];
+        try {
+            if ($job['job'] === 'lottery') {
                 require_once dirname($cronbotDir) . '/config.php';
                 require_once dirname($cronbotDir) . '/function.php';
                 $setting = config_all('setting');
-                $scorestatus = intval($setting['scorestatus'] ?? 0);
+                if (intval($setting['scorestatus'] ?? 0) !== 1) {
+                    $runningJob = null;
+                    continue;
+                }
             }
-            if ($scorestatus !== 1) {
-                continue;
+            if (!is_file($script) || !is_readable($script)) {
+                $jobError = 'missing script';
+            } else {
+                include $script;
             }
-        }
-
-        $jobError = null;
-        $jobStart = time();
-        try {
-            include $script;
         } catch (Throwable $e) {
-            $jobError = preg_match('/^on_hold: [0-9]+ panel scan\(s\) failed; see error_log$/D', $e->getMessage())
-                ? $e->getMessage() : get_class($e) . ' code=' . (int) $e->getCode();
+            $jobError = mirza_cron_error($e);
+        }
+        $prior = $cronStatus['jobs'][$job['job']] ?? [];
+        $cronStatus['jobs'][$job['job']] = mirza_cron_result($prior, $jobStart, time(), hrtime(true) - $jobTicks, $jobError);
+        $runningJob = null;
+        if ($jobError !== null && ($prior['error'] ?? null) !== $jobError) {
             error_log('mirza cron: ' . $job['job'] . ': ' . $jobError);
         }
-        $cronStatus['jobs'][$job['job']] = ['time' => $jobStart, 'error' => $jobError];
     }
 } finally {
-    @mkdir(dirname($cronStatusFile), 0775, true);
-    @file_put_contents($cronStatusFile, json_encode($cronStatus));
+    if (!mirza_cron_store_status($cronStatusFile, $cronStatus)) {
+        error_log('mirza cron: failed to write dispatcher status');
+    }
     require_once __DIR__ . '/log_retention.php';
     mirzaRotateLogs(dirname(__DIR__));
     mirza_cron_release_host_slot($slotFh);

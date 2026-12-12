@@ -69,3 +69,64 @@ function mirza_cron_dispatcher_curl_command(string $baseUrl): string
 {
     return '* * * * * curl -s ' . rtrim($baseUrl, '/') . '/cronbot/run.php > /dev/null 2>&1';
 }
+
+function mirza_cron_error(Throwable $error): string
+{
+    $text = $error->getMessage();
+    if (preg_match('/^(?:on_hold: [0-9]+ panel scan\(s\) failed; see error_log|panel sync: [0-9]+ unconfirmed)$/D', $text)) {
+        return $text;
+    }
+    return get_debug_type($error) . ' code=' . (int) $error->getCode();
+}
+
+// Keep the menu's time/error fields and fourteen calendar days in the scheduler timezone.
+function mirza_cron_result(array $previous, int $started, int $finished, int $elapsedNs, ?string $error): array
+{
+    $today = (new DateTimeImmutable('@' . $started))->setTimezone(new DateTimeZone('Asia/Tehran'));
+    $daily = [];
+    for ($i = 13; $i >= 0; --$i) {
+        $day = $today->modify("-$i days")->format('Y-m-d');
+        $counts = $previous['daily'][$day] ?? null;
+        if (is_array($counts) || $i === 0) {
+            $daily[$day] = [
+                'success' => max(0, (int) ($counts['success'] ?? 0)),
+                'failure' => max(0, (int) ($counts['failure'] ?? 0)),
+            ];
+        }
+    }
+    ++$daily[$day][$error === null ? 'success' : 'failure'];
+    $priorSuccess = $previous['last_success_at'] ?? (empty($previous['error']) ? ($previous['time'] ?? null) : null);
+    $priorFailure = $previous['last_failure_at'] ?? (!empty($previous['error']) ? ($previous['time'] ?? null) : null);
+    return [
+        'time' => $started,
+        'error' => $error,
+        'duration_ms' => round(max(0, $elapsedNs) / 1000000, 3),
+        'last_success_at' => $error === null ? $finished : $priorSuccess,
+        'last_failure_at' => $error !== null ? $finished : $priorFailure,
+        'daily' => $daily,
+    ];
+}
+
+function mirza_cron_store_status(string $file, array $status): bool
+{
+    $dir = dirname($file);
+    if (is_link($dir) || is_link($file) || (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir))) {
+        return false;
+    }
+    // The dispatcher lock is held. Atomic replacement keeps readers off partial JSON.
+    $tmp = $file . '.tmp';
+    if (is_link($tmp) || (file_exists($tmp) && !@unlink($tmp))) {
+        return false;
+    }
+    $json = json_encode($status, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false || !($stream = @fopen($tmp, 'xb'))) {
+        return false;
+    }
+    $ok = @fwrite($stream, $json) === strlen($json) && @fflush($stream);
+    fclose($stream);
+    if ($ok && @rename($tmp, $file)) {
+        return true;
+    }
+    @unlink($tmp);
+    return false;
+}
