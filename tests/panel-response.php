@@ -15,7 +15,13 @@ foreach (['CURLOPT_URL', 'CURLOPT_CUSTOMREQUEST', 'CURLOPT_RETURNTRANSFER', 'CUR
     'CURLOPT_SSL_VERIFYPEER', 'CURLOPT_SSL_VERIFYHOST', 'CURLOPT_FOLLOWLOCATION', 'CURLINFO_HTTP_CODE'] as $i => $name) {
     if (!defined($name)) define($name, $i + 1);
 }
-class PDO { const FETCH_ASSOC = 2; const PARAM_STR = 2; }
+use PDO;
+require_once __DIR__ . '/../db/notification_delivery.php';
+eval('function clearSelectCache(...$args) {}');
+$job = file_get_contents(__DIR__ . '/../cronbot/on_hold.php');
+$start = strpos($job, 'final class OnHoldMonitor');
+$end = strpos($job, '$setting = config_all(');
+eval(substr($job, $start, $end - $start));
 
 function actualFunction(string $file, string $name): string
 {
@@ -71,35 +77,34 @@ function curl_setopt($handle, $option, $value) { $handle->options[$option] = $va
 function curl_exec($handle) { $GLOBALS['fixture']['requests']++; return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['body']; }
 function curl_errno($handle) { return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['errno']; }
 function curl_getinfo($handle, $option) { return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['status']; }
-function sendmessage(...$arguments) { $GLOBALS['fixture']['sent'][] = $arguments; }
-function update(...$arguments) { $GLOBALS['fixture']['updated'][] = $arguments; }
-function config_all(string $group): array
-{
-    if ($group !== 'setting') throw new RuntimeException('Unexpected config group in offline job');
-    return ['on_hold_day' => 1, 'id_support' => 'fixture-support'];
-}
-
-class FixtureStatement
-{
-    private int $position = 0;
-    public function __construct(private bool $panels) {}
-    public function execute($parameters = []) { return true; }
-    public function fetch($mode = null) { return $this->panels ? ($GLOBALS['fixture']['panels'][$this->position++] ?? false) : false; }
-    public function fetchColumn() { return false; }
-    public function bindParam(...$arguments) { return true; }
-}
-class FixturePDO
-{
-    public function prepare($query) { return new FixtureStatement(str_contains($query, 'FROM marzban_panel')); }
-}
 function runActualJob(): void
 {
-    $pdo = new FixturePDO();
-    $textbotlang = ['users' => ['notify' => ['onHoldReminder' => '%s %s %s']]];
-    $source = file_get_contents(__DIR__ . '/../cronbot/on_hold.php');
-    $offset = strpos($source, '$setting = config_all(');
-    if ($offset === false) throw new RuntimeException('Job configuration entrypoint not found');
-    eval('namespace MirzaPanelTest; use \\RuntimeException; use \\Throwable; ' . substr($source, $offset));
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $pdo->exec('CREATE TABLE invoice (id_invoice TEXT, id_user TEXT, username TEXT, Service_location TEXT, Status TEXT,
+        time_cron TEXT, notifctions TEXT, uuid TEXT, bottype TEXT, time_sell TEXT)');
+    $pdo->exec("CREATE TABLE marzban_panel (id INTEGER, name_panel TEXT, type TEXT, status TEXT)");
+    $pdo->exec("INSERT INTO marzban_panel VALUES (1,'failed-panel','marzban','active'),(2,'healthy-panel','marzban','active')");
+    $pdo->exec("CREATE TABLE service_other (id_user TEXT, username TEXT, type TEXT)");
+    $pdo->exec("CREATE TABLE user (id TEXT, status_cron INT, bottype TEXT)");
+    $pdo->exec("INSERT INTO user VALUES ('7',1,NULL)");
+    $pdo->prepare("INSERT INTO invoice VALUES ('one','7','fixture-service','healthy-panel','active',NULL,'{}',NULL,NULL,?)")
+        ->execute([time()-2*86400]);
+    $send = static function (...$arguments) {
+        $GLOBALS['fixture']['sent'][] = $arguments;
+        return ['ok'=>true,'result'=>['message_id'=>12]];
+    };
+    $path = tempnam(sys_get_temp_dir(), 'notification-test-');
+    try {
+        $failedPanels = (new \OnHoldMonitor($pdo, $send))->run(
+            ['cron_status'=>'{"on_hold":true}', 'on_hold_day'=>1, 'id_support'=>'support'],
+            '%s %s %s', $path, __NAMESPACE__ . '\\getusers'
+        );
+        $GLOBALS['fixture']['updated'] = $pdo->query("SELECT id_invoice FROM invoice WHERE Status='send_on_hold'")->fetchAll();
+        $job = file_get_contents(__DIR__ . '/../cronbot/on_hold.php');
+        eval(substr($job, strrpos($job, 'if ($failedPanels > 0)')));
+    } finally {
+        unlink($path);
+    }
 }
 function check($condition, string $description): void
 {

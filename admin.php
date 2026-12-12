@@ -826,12 +826,10 @@ if ($datain == "paygwback") {
 }
 //_____________________[ message ]____________________________//
 elseif ($datain == "systemsms") {
-    if (is_file('cronbot/users.json')) {
-        $userslist = json_decode(file_get_contents('cronbot/users.json'), true);
-        if (is_array($userslist) and count($userslist) != 0) {
-            sendmessage($from_id, $textbotlang['Admin']['messageBulk']['busy'], $keyboardadmin, 'HTML');
-            return;
-        }
+    require_once __DIR__ . '/db/broadcast.php';
+    if ((new BroadcastSpool(__DIR__))->busy()) {
+        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['busy'], $keyboardadmin, 'HTML');
+        return;
     }
     $listbtn = json_encode([
         'inline_keyboard' => [
@@ -862,10 +860,12 @@ elseif ($datain == "systemsms") {
             "unpinmessage" => $textbotlang['Admin']['messageBulk']['btnCancelPin']
         ][$type];
         $textconfirm = sprintf($textbotlang['Admin']['messageBulk']['confirmSummary'], $typesend);
+        $broadcastToken = bin2hex(random_bytes(12));
+        savedata("save", "broadcast_token", $broadcastToken);
         $startaction = json_encode([
             'inline_keyboard' => [
                 [
-                    ['text' => $textbotlang['keyboard']['confirmAndStart'], 'callback_data' => 'startaction'],
+                    ['text' => $textbotlang['keyboard']['confirmAndStart'], 'callback_data' => 'startaction_' . $broadcastToken],
                 ],
             ]
         ]);
@@ -1095,213 +1095,51 @@ elseif ($datain == "systemsms") {
         $textday = "";
     }
     $textconfirm = sprintf($textbotlang['Admin']['messageBulk']['confirmSummary2'], $typesend, $typeservice, $userdata['agent'] ?? '', $textday);
+    $broadcastToken = bin2hex(random_bytes(12));
+    savedata("save", "broadcast_token", $broadcastToken);
     $startaction = json_encode([
         'inline_keyboard' => [
             [
-                ['text' => $textbotlang['keyboard']['confirmAndStart'], 'callback_data' => 'startaction'],
+                ['text' => $textbotlang['keyboard']['confirmAndStart'], 'callback_data' => 'startaction_' . $broadcastToken],
             ],
         ]
     ]);
     sendmessage($from_id, $textconfirm, $startaction, 'HTML');
     sendmessage($from_id, $textbotlang['Admin']['messageBulk']['confirmStart'], $keyboardadmin, 'HTML');
     step("home", $from_id);
-} elseif ($datain == "startaction") {
-    $userdata = json_decode($user['Processing_value'], true);
-    if (!isset($userdata['typeservice'])) {
+} elseif (preg_match('/^startaction_([a-f0-9]{24})$/D', $datain, $match)) {
+    require_once __DIR__ . '/db/broadcast.php';
+    $userdata = json_decode((string) $user['Processing_value'], true);
+    if (!isset($userdata['typeservice']) || ($userdata['broadcast_token'] ?? null) !== $match[1]) {
         sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
         return;
     }
-    $agent = $userdata['agent'];
-    $typeservice = $userdata['typeservice'];
-    $typeusermessage = $userdata['typeusermessage'];
-    $text = $userdata['message'];
-    $cancelmessage = json_encode([
-        'inline_keyboard' => [
-            [
-                ['text' => $textbotlang['keyboard']['cancelOperation'], 'callback_data' => 'cancel_sendmessage'],
-            ],
-        ]
-    ]);
-
-    if ($typeservice == "unpinmessage") {
-        $userlist = json_encode(select("user", "id", null, null, "fetchAll"));
-        $message_id = Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['started'], $cancelmessage);
-        $dataunpin = json_encode(array(
-            "id_admin" => $from_id,
-            'type' => "unpinmessage",
-            "id_message" => $message_id['result']['message_id']
-        ));
-        file_put_contents("cronbot/users.json", $userlist);
-        file_put_contents('cronbot/info', $dataunpin);
-    } elseif ($typeservice == "sendmessage") {
-        if ($agent == "all") {
-            if ($typeusermessage == "all") {
-                $userslist = json_encode(select("user", "id", "User_Status", "Active", "fetchAll"));
-            } elseif ($typeusermessage == "customer") {
-                if (($userdata['selectpanel'] ?? 'all') == "all") {
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                    $stmt->execute();
-                } else {
-                    $panel = select("marzban_panel", "*", "code_panel", $userdata['selectpanel'], "select");
-                    if (empty($panel['name_panel'])) {
-                        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
-                        return;
-                    }
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id AND i.Service_location = :mp1) AND u.User_Status = 'Active'");
-                    $stmt->execute([':mp1' => $panel['name_panel']]);
-                }
-                $userslist = json_encode($stmt->fetchAll());
-            } elseif ($typeusermessage == "nonecustomer") {
-                $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE NOT EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                $stmt->execute();
-                $userslist = json_encode($stmt->fetchAll());
-            }
-        } else {
-            if ($typeusermessage == "all") {
-                $userslist = json_encode(select("user", "id", "agent", $agent, "fetchAll"));
-            } elseif ($typeusermessage == "customer") {
-                if (($userdata['selectpanel'] ?? 'all') == "all") {
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE u.agent =  :agent AND EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                    $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                    $stmt->execute();
-                } else {
-                    $panel = select("marzban_panel", "*", "code_panel", $userdata['selectpanel'], "select");
-                    if (empty($panel['name_panel'])) {
-                        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
-                        return;
-                    }
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE  u.agent =  :agent AND EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id AND i.Service_location = :location) AND u.User_Status = 'Active'");
-                    $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                    $stmt->bindParam(':location', $panel['name_panel'], PDO::PARAM_STR);
-                    $stmt->execute();
-                }
-                $userslist = json_encode($stmt->fetchAll());
-            } elseif ($typeusermessage == "nonecustomer") {
-                $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE u.agent =  :agent AND NOT EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                $stmt->execute();
-                $userslist = json_encode($stmt->fetchAll());
-            }
-        }
-        $message_id = Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['started'], $cancelmessage);
-        $data = json_encode(array(
-            "id_admin" => $from_id,
-            'type' => "sendmessage",
-            "id_message" => $message_id['result']['message_id'],
-            "message" => $userdata['message'],
-            "pingmessage" => $userdata['typepinmessage'],
-            "btnmessage" => $userdata['btntypemessage']
-        ));
-        file_put_contents("cronbot/users.json", $userslist);
-        file_put_contents('cronbot/info', $data);
-    } elseif ($typeservice == "forwardmessage") {
-        if ($agent == "all") {
-            if ($typeusermessage == "all") {
-                $userslist = json_encode(select("user", "id", "User_Status", "Active", "fetchAll"));
-            } elseif ($typeusermessage == "customer") {
-                if (($userdata['selectpanel'] ?? 'all') == "all") {
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                    $stmt->execute();
-                } else {
-                    $panel = select("marzban_panel", "*", "code_panel", $userdata['selectpanel'], "select");
-                    if (empty($panel['name_panel'])) {
-                        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
-                        return;
-                    }
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id AND i.Service_location = :mp3) AND u.User_Status = 'Active'");
-                    $stmt->execute([':mp3' => $panel['name_panel']]);
-                }
-                $userslist = json_encode($stmt->fetchAll());
-            } elseif ($typeusermessage == "nonecustomer") {
-                $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE NOT EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                $stmt->execute();
-                $userslist = json_encode($stmt->fetchAll());
-            }
-        } else {
-            if ($typeusermessage == "all") {
-                $userslist = json_encode(select("user", "id", "agent", $agent, "fetchAll"));
-            } elseif ($typeusermessage == "customer") {
-                if (($userdata['selectpanel'] ?? 'all') == "all") {
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE u.agent =  :agent AND EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                    $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                    $stmt->execute();
-                } else {
-                    $panel = select("marzban_panel", "*", "code_panel", $userdata['selectpanel'], "select");
-                    if (empty($panel['name_panel'])) {
-                        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
-                        return;
-                    }
-                    $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE u.agent =  :agent AND EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id AND i.Service_location = :location) AND u.User_Status = 'Active'");
-                    $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                    $stmt->bindParam(':location', $panel['name_panel'], PDO::PARAM_STR);
-                    $stmt->execute();
-                }
-                $userslist = json_encode($stmt->fetchAll());
-            } elseif ($typeusermessage == "nonecustomer") {
-                $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE u.agent =  :agent AND NOT EXISTS ( SELECT 1 FROM invoice i WHERE i.id_user = u.id) AND u.User_Status = 'Active'");
-                $stmt->bindParam(':agent', $agent, PDO::PARAM_STR);
-                $stmt->execute();
-                $userslist = json_encode($stmt->fetchAll());
-            }
-        }
-        $message_id = Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['started'], $cancelmessage);
-        $data = json_encode(array(
-            "id_admin" => $from_id,
-            'type' => "forwardmessage",
-            "id_message" => $message_id['result']['message_id'],
-            "message" => $userdata['message'],
-            "pingmessage" => $userdata['typepinmessage'],
-        ));
-        file_put_contents("cronbot/users.json", $userslist);
-        file_put_contents('cronbot/info', $data);
-    } elseif ($typeservice == "xdaynotmessage") {
-        $timedaystamp = intval($userdata['daynoyuse']) * 86400;
-        $timenouser = time() - $timedaystamp;
-        $conditions = ["u.last_message_time < :time", "u.User_Status = 'Active'"];
-        $params = [':time' => $timenouser];
-        if ($agent != "all") {
-            $conditions[] = "u.agent = :agent";
-            $params[':agent'] = $agent;
-        }
-        if ($typeusermessage == "customer") {
-            if (($userdata['selectpanel'] ?? 'all') == "all") {
-                $conditions[] = "EXISTS (SELECT 1 FROM invoice i WHERE i.id_user = u.id)";
-            } else {
-                $panel = select("marzban_panel", "*", "code_panel", $userdata['selectpanel'], "select");
-                if (empty($panel['name_panel'])) {
-                    sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
-                    return;
-                }
-                $conditions[] = "EXISTS (SELECT 1 FROM invoice i WHERE i.id_user = u.id AND i.Service_location = :location)";
-                $params[':location'] = $panel['name_panel'];
-            }
-        } elseif ($typeusermessage == "nonecustomer") {
-            $conditions[] = "NOT EXISTS (SELECT 1 FROM invoice i WHERE i.id_user = u.id)";
-        }
-        $stmt = $pdo->prepare("SELECT u.id FROM user u WHERE " . implode(" AND ", $conditions));
-        $stmt->execute($params);
-        $userslist = json_encode($stmt->fetchAll());
-        $message_id = Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['started'], $cancelmessage);
-        $data = json_encode(array(
-            "id_admin" => $from_id,
-            'type' => "xdaynotmessage",
-            "id_message" => $message_id['result']['message_id'],
-            "message" => $userdata['message'],
-            "pingmessage" => $userdata['typepinmessage'],
-            "btnmessage" => $userdata['btntypemessage']
-        ));
-        file_put_contents("cronbot/users.json", $userslist);
-        file_put_contents('cronbot/info', $data);
+    try {
+        $broadcast = new BroadcastSpool(__DIR__);
+        $queued = $broadcast->enqueue([
+            'id_admin' => $from_id,
+            'id_message' => $message_id,
+            'type' => $userdata['typeservice'],
+            'message' => $userdata['message'] ?? '',
+            'pingmessage' => $userdata['typepinmessage'] ?? 'no',
+            'btnmessage' => $userdata['btntypemessage'] ?? 'none',
+        ], BroadcastSpool::audience($pdo, $userdata));
+    } catch (Throwable $error) {
+        error_log('[broadcast] Unable to enqueue campaign');
+        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['errorRestart'], $keyboardadmin, 'HTML');
+        return;
     }
+    if (!$queued) {
+        sendmessage($from_id, $textbotlang['Admin']['messageBulk']['busy'], $keyboardadmin, 'HTML');
+        return;
+    }
+    update("user", "Processing_value", "none", "id", $from_id);
+    Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['started'], BroadcastSpool::cancelKeyboard($textbotlang));
 } elseif ($datain == "cancel_sendmessage") {
-    if (is_file('cronbot/users.json')) {
-        unlink('cronbot/users.json');
+    require_once __DIR__ . '/db/broadcast.php';
+    if ((new BroadcastSpool(__DIR__))->cancel($from_id, $message_id)) {
+        Editmessagetext($from_id, $message_id, $textbotlang['Admin']['messageBulk']['canceled'], null);
     }
-    if (is_file('cronbot/info')) {
-        unlink('cronbot/info');
-    }
-    deletemessage($from_id, $message_id);
-    sendmessage($from_id, $textbotlang['Admin']['messageBulk']['canceled'], null, 'HTML');
 } elseif (preg_match('/sendmessageuser_(\w+)/', $datain, $dataget)) {
     $iduser = $dataget[1];
     savedata("clear", "iduser", $iduser);
@@ -2094,25 +1932,28 @@ elseif ($datain == "systemsms") {
     $stmt->execute($query_params + [':price' => intval($userdata['price'])]);
     step('home', $from_id);
     if ($text == "1") {
-        $cancelmessage = json_encode([
-            'inline_keyboard' => [
-                [
-                    ['text' => $textbotlang['keyboard']['cancelOperation'], 'callback_data' => 'cancel_sendmessage'],
-                ],
-            ]
-        ]);
+        require_once __DIR__ . '/db/broadcast.php';
         $textgift = sprintf($textbotlang['users']['Balance']['giftFromManagement'], $userdata['price']);
-        $message_id = sendmessage($from_id, $textbotlang['Admin']['Balance']['operationStarted'], $cancelmessage, "html");
-        $data = json_encode(array(
-            "id_admin" => $from_id,
-            'type' => "sendmessage",
-            "id_message" => $message_id['result']['message_id'],
-            "message" => $textgift,
-            "pingmessage" => "no",
-            "btnmessage" => "start"
-        ));
-        file_put_contents("cronbot/users.json", json_encode($Balance_user));
-        file_put_contents('cronbot/info', $data);
+        $notice = sendmessage($from_id, $textbotlang['Admin']['Balance']['operationStarted'],
+            BroadcastSpool::cancelKeyboard($textbotlang), "html");
+        try {
+            $broadcast = new BroadcastSpool(__DIR__);
+            $queued = $broadcast->enqueue([
+                'id_admin' => $from_id,
+                'id_message' => $notice['result']['message_id'] ?? null,
+                'type' => 'sendmessage',
+                'message' => $textgift,
+                'pingmessage' => 'no',
+                'btnmessage' => 'start',
+            ], $Balance_user);
+        } catch (Throwable $error) {
+            $queued = false;
+        }
+        // The balance grant has already been applied. Do not retry it to send a notice.
+        if (!$queued) {
+            error_log('[broadcast] Balance grant notification not queued');
+            sendmessage($from_id, 'موجودی اعمال شد اما اعلان در صف قرار نگرفت. افزایش موجودی را تکرار نکنید.', null, 'HTML');
+        }
     }
 } elseif ($datain == "searchuser") {
     sendmessage($from_id, $textbotlang['Admin']['manageUser']['getIdUserUnblock'], $backadmin, 'HTML');

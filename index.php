@@ -14,10 +14,20 @@ if (!checktelegramip() || !webhookSecretMatches(config_get('setting', 'webhook_s
 }
 $webhookUpdate = requireTelegramWebhookUpdate();
 require_once 'botapi.php';
-if (isDuplicateUpdate($update_id)) {
+$paymentEvent = isset($update['pre_checkout_query']) || isset($update['message']['successful_payment']);
+// Payment handlers use a database claim. A busy user lock must allow Telegram to redeliver.
+if (!$paymentEvent && isDuplicateUpdate($update_id)) {
+    TransportHealth::add('duplicate');
     http_response_code(200);
     exit;
 }
+TransportHealth::add('accepted');
+register_shutdown_function(static function () {
+    $last = error_get_last();
+    if (in_array($last['type'] ?? null,[E_ERROR,E_PARSE,E_COMPILE_ERROR,E_CORE_ERROR,E_USER_ERROR],true)) {
+        TransportHealth::add('fatal');
+    }
+});
 require_once 'jdf.php';
 mirzaEnsureInstallerRemoved();
 require_once 'keyboard.php';
@@ -73,6 +83,11 @@ $lockWait = isset($update['pre_checkout_query']) || isset($update['message']['su
 $userLock = $pdo->prepare("SELECT GET_LOCK(?, $lockWait)");
 $userLock->execute(["mirza_user_" . $from_id]);
 if ((int) $userLock->fetchColumn() !== 1) {
+    TransportHealth::add('busy');
+    if ($paymentEvent) {
+        http_response_code(503);
+        return;
+    }
     if ($callback_query_id) {
         telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id]);
     }

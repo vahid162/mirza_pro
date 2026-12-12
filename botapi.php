@@ -1,5 +1,6 @@
 <?php
 require_once 'config.php';
+require_once __DIR__.'/db/transport_health.php';
 function isTelegramChatIdEmpty($chat_id): bool
 {
     if ($chat_id === null || $chat_id === false) {
@@ -157,6 +158,12 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
 {
     global $APIKEY;
 
+    $primary = $token === null || $token === $APIKEY;
+    if ($primary && PHP_SAPI==='cli' && !$allowEmojiFallback &&
+        in_array(strtolower($method),['sendmessage','forwardmessage','copymessage','sendphoto'],true)
+        && ($pause = TransportHealth::backgroundDelay()) > 0) {
+        return ['ok'=>false,'error_code'=>429,'parameters'=>['retry_after'=>$pause],'deferred'=>true];
+    }
     $token = $token === null ? $APIKEY : $token;
     $url = "https://api.telegram.org/bot" . $token . "/" . $method;
 
@@ -184,6 +191,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
 
     $ch = curl_init($url);
     if ($ch === false) {
+        TransportHealth::add('transport');
         error_log('Unable to initialise cURL for Telegram request.');
         return [
             'ok' => false,
@@ -198,6 +206,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
 
     $rawResponse = curl_exec($ch);
     if ($rawResponse === false) {
+        TransportHealth::add('transport');
         $curlError = curl_error($ch);
 
         if ($curlError !== '') {
@@ -214,6 +223,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
 
     $decodedResponse = json_decode($rawResponse, true);
     if (!is_array($decodedResponse)) {
+        TransportHealth::add('transport');
         error_log(sprintf('Invalid response from Telegram API (HTTP %d)', $httpCode));
         return [
             'ok' => false,
@@ -222,6 +232,13 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
         ];
     }
 
+    if (($decodedResponse['ok'] ?? null) === true) {
+        TransportHealth::add('api_ok');
+    } elseif ((int)($decodedResponse['error_code'] ?? 0) === 429) {
+        TransportHealth::add('rate_limit',$primary ? max(1,(int)($decodedResponse['parameters']['retry_after'] ?? 60)) : 0);
+    } else {
+        TransportHealth::add('rejected');
+    }
     if (isset($decodedResponse['ok']) && !$decodedResponse['ok']) {
         $errorCode = $decodedResponse['error_code'] ?? 0;
         $description = $decodedResponse['description'] ?? '';

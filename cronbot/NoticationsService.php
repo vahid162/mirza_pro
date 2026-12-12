@@ -7,12 +7,13 @@ require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../botapi.php';
 require_once __DIR__ . '/../panels.php';
 require_once __DIR__ . '/../function.php';
-require_once __DIR__ . '/../db/notification_scan.php';
+require_once __DIR__ . '/../db/notification_delivery.php';
 $textbotlang = languagechange();
 class ServiceMonitor
 {
     private $Panel;
     private NotificationScan $scan;
+    private NotificationDelivery $delivery;
     private $setting;
     private $reportCron;
     private $text_Purchased_services;
@@ -24,6 +25,7 @@ class ServiceMonitor
     {
         global $pdo;
         $this->scan = new NotificationScan($pdo);
+        $this->delivery = new NotificationDelivery($this->scan);
         $this->Panel = new ManagePanel();
         $this->reportCron = config_get('topic', "reportcron");
         $this->setting = config_all('setting');
@@ -49,7 +51,7 @@ class ServiceMonitor
                 $panel = select('marzban_panel', '*', 'name_panel', $name, 'select', ['cache' => false]);
                 if (($panel['status'] ?? '') !== 'active' || (string) $panel['id'] !== (string) $panelId) continue;
                 $user = select('user', '*', 'id', $invoice['id_user'], 'select', ['cache' => false]);
-                if (!$user) continue;
+                if (!$user || !NotificationDelivery::matchesOwner($invoice, $user)) continue;
                 $info = $this->Panel->DataUser($name, $invoice['username']);
                 if (!$this->validRead($info, $invoice['username'])) {
                     ++$failures;
@@ -136,9 +138,10 @@ class ServiceMonitor
                 sprintf($this->textBotLang['users']['notify']['serviceUsername'], $username) .
                 sprintf($this->textBotLang['users']['notify']['serviceStatus'], $userData['status']) .
                 sprintf($this->textBotLang['users']['notify']['remainingVolume'], $formattedVolume);
-            $this->send_notifactions($invoice, $user, $message, true, $invoice['bottype']);
+            $state = $this->delivery->deliver('volume', $invoice, $user, $message,
+                $this->createExtendServiceKeyboard($invoice['id_invoice']));
+            if ($state !== 'sent') return false;
             $this->sendReportNotification($reportMessage);
-            $this->updateInvoiceStatus("volume", $invoice);
             return true;
         }
     }
@@ -241,9 +244,10 @@ class ServiceMonitor
                 sprintf($this->textBotLang['users']['notify']['serviceUsername2'], $invoice['username']) .
                 sprintf($this->textBotLang['users']['notify']['serviceStatus2'], $userData['status']) .
                 sprintf($this->textBotLang['users']['notify']['remainingDays'], $daysRemaining);
-            $this->send_notifactions($invoice, $user, $message, true, $invoice['bottype']);
+            $state = $this->delivery->deliver('time', $invoice, $user, $message,
+                $this->createExtendServiceKeyboard($invoice['id_invoice']));
+            if ($state !== 'sent') return false;
             $this->sendReportNotification($reportMessage);
-            $this->updateInvoiceStatus("time", $invoice);
             return true;
         }
     }
@@ -285,12 +289,7 @@ class ServiceMonitor
         ]);
     }
 
-    private function updateInvoiceStatus($type, &$invoice)
-    {
-        $flags = NotificationScan::flags($invoice);
-        $flags[$type] = true;
-        $this->scan->save($invoice, $flags);
-    }
+
 }
 
 // Execute the volume monitoring

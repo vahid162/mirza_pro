@@ -11,7 +11,7 @@ function check(bool $ok, string $reason): void
     ++$count;
     if (!$ok) throw new RuntimeException($reason);
 }
-require_once __DIR__ . '/../db/notification_scan.php';
+require_once __DIR__ . '/../db/notification_delivery.php';
 $source = file_get_contents(__DIR__ . '/../cronbot/NoticationsService.php');
 $start = strpos($source, 'class ServiceMonitor');
 $end = strpos($source, '// Execute the volume monitoring');
@@ -27,7 +27,12 @@ function config_get(...$args) { return 1; }
 function config_all(...$args) { return $GLOBALS['settings']; }
 function clearSelectCache(...$args) {}
 function sendmessage(...$args) { $GLOBALS['sent'][] = $args; return ['ok'=>true]; }
-function telegram(...$args) { $GLOBALS['reports'][] = $args; return ['ok'=>true]; }
+function telegram(...$args)
+{
+    if (($args[1]['chat_id'] ?? null) === '7') $GLOBALS['sent'][] = $args;
+    else $GLOBALS['reports'][] = $args;
+    return ['ok'=>true, 'result'=>['message_id'=>12]];
+}
 function formatBytes($value) { return (string) $value; }
 function select($table, $fields, $column, $id, ...$args)
 {
