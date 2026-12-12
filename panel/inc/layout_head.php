@@ -59,6 +59,7 @@ $initials = mb_strtoupper(mb_substr($currentUser, 0, 1, 'UTF-8'), 'UTF-8');
       return s;
     };
   </script>
+  <?php if ($activeNav === 'health'): ?><link rel="stylesheet" href="css/health.css?v=<?= filemtime(__DIR__.'/../css/health.css') ?>"><?php endif; ?>
 </head>
 
 <body>
@@ -95,6 +96,9 @@ $initials = mb_strtoupper(mb_substr($currentUser, 0, 1, 'UTF-8'), 'UTF-8');
             title="<?= $textbotlang['panel']['layoutPageTitleDashboard'] ?>">
             <span class="nav-icon"><?= icon('dashboard') ?></span><span
               class="nav-label"><?= $textbotlang['panel']['layoutNavSettings'] ?></span>
+          </a>
+          <a href="health.php" class="nav-item <?= $activeNav === 'health' ? 'active' : '' ?>" title="سلامت ربات">
+            <span class="nav-icon"><?= icon('chart') ?></span><span class="nav-label">سلامت ربات</span>
           </a>
         </div>
         <div class="nav-section">

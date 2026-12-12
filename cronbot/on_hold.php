@@ -7,6 +7,7 @@ require_once __DIR__ . '/../botapi.php';
 require_once __DIR__ . '/../panels.php';
 require_once __DIR__ . '/../function.php';
 require_once __DIR__ . '/../db/notification_delivery.php';
+require_once __DIR__ . '/../db/webhook_health.php';
 
 final class OnHoldMonitor
 {
@@ -109,6 +110,7 @@ $setting = config_all('setting');
 $textbotlang = languagechange();
 $failedPanels = (new OnHoldMonitor($pdo))->run($setting, $textbotlang['users']['notify']['onHoldReminder'],
     dirname(__DIR__) . '/storage/notification_health.json', 'getusers');
+WebhookHealth::refresh((string) ($domainhosts ?? ''));
 if ($failedPanels > 0) {
     throw new RuntimeException("on_hold: $failedPanels panel scan(s) failed; see error_log");
 }
