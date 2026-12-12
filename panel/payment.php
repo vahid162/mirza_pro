@@ -24,8 +24,8 @@ $whereSQL = $where ? 'WHERE ' . implode(' AND ', $where) : '';
 $orderSQL = "ORDER BY time DESC";
 
 try {
-  $total = db_count($pdo, "SELECT COUNT(*) FROM Payment_report $whereSQL", $params);
-  $payments = db_fetchAll($pdo, "SELECT * FROM Payment_report $whereSQL $orderSQL LIMIT $perPage OFFSET $offset", $params);
+  $total = db_count($pdo, "SELECT COUNT(*) FROM payment_report $whereSQL", $params);
+  $payments = db_fetchAll($pdo, "SELECT * FROM payment_report $whereSQL $orderSQL LIMIT $perPage OFFSET $offset", $params);
 } catch (Exception $e) {
   $total = 0;
   $payments = [];
@@ -36,8 +36,8 @@ $totalPages = max(1, (int) ceil($total / $perPage));
 $totalSuccess = 0;
 $todayCount = 0;
 try {
-  $totalSuccess = (int) db_query($pdo, "SELECT COALESCE(SUM(price),0) FROM Payment_report WHERE payment_Status ='paid'")->fetchColumn();
-  $todayCount = db_count($pdo, "SELECT COUNT(*) FROM Payment_report WHERE time LIKE ?", [date('Y/m/d') . '%']);
+  $totalSuccess = (int) db_query($pdo, "SELECT COALESCE(SUM(price),0) FROM payment_report WHERE payment_Status ='paid'")->fetchColumn();
+  $todayCount = db_count($pdo, "SELECT COUNT(*) FROM payment_report WHERE time LIKE ?", [date('Y/m/d') . '%']);
 } catch (Exception $e) {
 }
 
@@ -161,17 +161,7 @@ include __DIR__ . '/inc/layout_head.php';
     </table>
   </div>
 
-  <div class="tbl-foot">
-    <span><?= number_format($total) ?> <?= $textbotlang['panel']['paymentDetailDate'] ?> <?= $page ?> <?= $textbotlang['panel']['paymentCloseBtn'] ?> <?= $totalPages ?></span>
-    <div class="pager">
-      <?php $qs = fn($p) => '?q=' . urlencode($search) . '&status=' . urlencode($status) . '&page=' . $p; ?>
-      <a class="<?= $page <= 1 ? 'disabled' : '' ?>" href="<?= $qs(max(1, $page - 1)) ?>">‹</a>
-      <?php for ($p2 = max(1, $page - 2); $p2 <= min($totalPages, $page + 2); $p2++): ?>
-        <a class="<?= $p2 === $page ? 'active' : '' ?>" href="<?= $qs($p2) ?>"><?= $p2 ?></a>
-      <?php endfor; ?>
-      <a class="<?= $page >= $totalPages ? 'disabled' : '' ?>" href="<?= $qs(min($totalPages, $page + 1)) ?>">›</a>
-    </div>
-  </div>
+  <?php $pagerQuery = ['q' => $search, 'status' => $status]; $pagerLabel = $textbotlang['panel']['pagerRecords']; include __DIR__ . '/inc/pager.php'; ?>
 </div>
 
 <?php include __DIR__ . '/inc/layout_foot.php'; ?>

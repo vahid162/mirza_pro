@@ -1,15 +1,19 @@
-# Mirza Pro 0.9.3
+# Mirza Pro 0.9.5
 
-This release handles expired or invalid service-renewal confirmations without PHP warnings or changes to an unrelated user flow.
+This release integrates [Mirzabot 0.9.5](https://github.com/mahdiMGF2/mirzabot/releases/tag/0.9.5). The previous Mirza Pro 0.9.3 was based on upstream 0.9. Upstream and fork version numbers have different histories.
 
-- Validate saved renewal data before reading its invoice and product identifiers. A scalar such as `0`, malformed JSON or missing fields now produces the existing restart-selection message.
-- Confirm invoice ownership and panel availability before continuing. Reject missing products and invalid custom duration/traffic values before price or billing work.
-- Validate saved discount context before using it. Keep normal, custom and discounted renewal price calculations unchanged for valid requests.
-- Reject invalid confirmations without resetting the user's current step or saved context. Invalid callbacks do not reach panel calls or billing.
-- Retain the cron, runtime, payment-history preservation and subdirectory compatibility fixes from earlier fork releases.
+## Upgrade carefully
 
-Regression coverage exercises the actual confirmation-handler source through the boundary before panel access and billing. It covers expired state, invalid identifiers, missing or foreign invoices, missing panels/products, invalid custom values, discount context and valid prices. Confirmation buttons retain the existing generic callbacks and use the current saved renewal context.
+- **A database migration is required when upgrading from Mirza Pro 0.9.3.** Pause this bot and its dispatcher, back up files and MySQL, and verify recovery on a separate database. Use the hosting ZIP and verify its SHA-256 checksum. Preserve the existing config.php, runtime storage, language overrides, queues and locks. Keep install/ off the live site.
+- Run the upstream table.php migration once from a trusted environment before serving requests. This also updates Telegram webhook and report topics. If you already manage those separately, use db/bootstrap.php for the database portion and verify the existing registration and secret yourself. Check migration logs and validate data before opening traffic.
+- Settings move from four legacy tables to config. Several tables are renamed and panel names now compare exactly. After migration, reverting source files alone is insufficient. Preserve any newer orders and reconcile them before restoring an older database.
+- Update reseller copies from vpnbot/update where applicable. Review potentially misclassified services with the CLI restore_disabledn.php dry run before making any correction.
+- Use PHP 8.5.12 or later in the 8.5 series with the required extensions and matching CLI. Check the existing dispatcher rather than installing a second cron.
 
-Validation also passed against a fresh isolated MySQL copy with network access disabled and a test account restricted to that copy. Wallets, payments, history and user context stayed unchanged; all copied rows and schema definitions matched after transaction rollback. The active bot, production database and CLI cron were not modified.
+## Changes
 
-Download the hosting ZIP, which includes the locked Composer dependencies, and verify its SHA-256 file. PHP 8.5.12 or newer remains required. No database migration or configuration change is required by this patch. Preserve your existing `config.php` and runtime storage when deploying; this release does not install itself or alter any running bot, CLI cron or website setting.
+Smart renewal, product bulk editing, precise panel matching, discount reservations and optional session expiry are included. Session expiry is off by default. A missing panel during renewal is handled without touching the service, and the webhook respects PHP's configured memory ceiling.
+
+The fork retains renewal validation, Mini App and web panel subdirectory support, restricted PHP cron handling, diagnostic panel scan failures, and payment history protection. Scheduled deletion of abandoned orders remains disabled. Monitor abandoned discount reservations until expiry handling is separated from deletion.
+
+See [fork integration notes](docs/fork.md) for validation and upstream merge guidance.

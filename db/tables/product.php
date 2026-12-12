@@ -7,7 +7,7 @@ return [
         name_product varchar(2000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
         price_product varchar(2000) NULL,
         Volume_constraint varchar(2000) NULL,
-        Location varchar(200) NULL,
+        Location varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
         Service_time varchar(200) NULL,
         agent varchar(100) NULL,
         note TEXT NULL,
@@ -33,5 +33,6 @@ return [
         ['hide_panel', '{}', 'TEXT'],
         ['status_product', 'active', "VARCHAR(20) NOT NULL DEFAULT 'active'"],
         ['display_order', null, 'INT NOT NULL DEFAULT 0'],
+        ['limit_ip', '0', 'INT NOT NULL DEFAULT 0'],
     ],
 ];

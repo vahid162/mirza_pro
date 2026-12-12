@@ -66,6 +66,17 @@ function clearSelectCache(...$args): void
 {
 }
 
+function releaseDiscountCode($code, $userId): void
+{
+    global $pdo;
+    // The corresponding draft must still exist when its reservation is released.
+    $draft = $pdo->prepare('SELECT 1 FROM invoice WHERE id_user = ? AND discount_code = ?
+        UNION ALL SELECT 1 FROM service_other WHERE id_user = ? AND value = ?');
+    $draft->execute([$userId, $code, $userId, json_encode(['discount_code' => $code])]);
+    same(1, $draft->fetchColumn());
+    $GLOBALS['releasedDiscounts'][] = [$code, $userId];
+}
+
 error_reporting(E_ALL);
 set_error_handler(static function ($severity, $message, $file, $line): never {
     throw new ErrorException($message, 0, $severity, $file, $line);
@@ -161,7 +172,7 @@ $tests = [
         same([['user', 'Processing_value_four', 'existing-panel', 'id', 'example-user']], $GLOBALS['updates']);
         same([], $GLOBALS['messages']);
     },
-    'cancel keeps direct and legacy payment history while deleting only unrelated unpaid drafts' => static function (): void {
+    'cancel keeps direct and legacy payments and releases only orphan draft discounts once' => static function (): void {
         global $pdo;
         $pdo = new Pdo\Sqlite('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $pdo->createFunction('SUBSTRING_INDEX', static function ($value, $delimiter, $count) {
@@ -174,10 +185,10 @@ $tests = [
             $parts = explode($delimiter, $value);
             return implode($delimiter, $count > 0 ? array_slice($parts, 0, $count) : array_slice($parts, $count));
         }, 3);
-        $pdo->exec('CREATE TABLE invoice (id_invoice TEXT PRIMARY KEY, id_user TEXT, username TEXT, Status TEXT, id_payment TEXT)');
-        $pdo->exec('CREATE TABLE service_other (id TEXT PRIMARY KEY, id_user TEXT, username TEXT, status TEXT, id_payment TEXT)');
-        $pdo->exec('CREATE TABLE Payment_report (id_order TEXT, id_user TEXT, id_invoice TEXT, payment_Status TEXT)');
-        $insertPayment = $pdo->prepare('INSERT INTO Payment_report VALUES (?, ?, ?, ?)');
+        $pdo->exec("CREATE TABLE invoice (id_invoice TEXT PRIMARY KEY, id_user TEXT, username TEXT, Status TEXT, id_payment TEXT, discount_code TEXT DEFAULT 'KEEP-BUY')");
+        $pdo->exec("CREATE TABLE service_other (id TEXT PRIMARY KEY, id_user TEXT, username TEXT, status TEXT, id_payment TEXT, value TEXT DEFAULT '{\"discount_code\":\"KEEP-SERVICE\"}')");
+        $pdo->exec('CREATE TABLE payment_report (id_order TEXT, id_user TEXT, id_invoice TEXT, payment_Status TEXT)');
+        $insertPayment = $pdo->prepare('INSERT INTO payment_report VALUES (?, ?, ?, ?)');
         foreach (['paid', 'expire', 'rejected', 'Unpaid', 'waiting'] as $status) {
             $insertPayment->execute(['payment-' . $status, 'someone-else', null, $status]);
         }
@@ -195,8 +206,8 @@ $tests = [
             $insertPayment->execute($payment);
         }
         $expected = [];
-        foreach (['invoice', 'service_other'] as $table) {
-            $insert = $pdo->prepare('INSERT INTO ' . $table . ' VALUES (?, ?, ?, ?, ?)');
+        foreach (['invoice' => 'id_invoice', 'service_other' => 'id'] as $table => $key) {
+            $insert = $pdo->prepare("INSERT INTO $table ($key, id_user, username, status, id_payment) VALUES (?, ?, ?, ?, ?)");
             $retained = [];
             foreach (['paid', 'expire', 'rejected', 'Unpaid', 'waiting'] as $status) {
                 $id = 'direct-' . $status;
@@ -219,18 +230,27 @@ $tests = [
             $wrongUser = $table === 'invoice' ? 'wrong-user' : 'wrong-service-user';
             $partial = $table === 'invoice' ? 'partial-name' : 'partial-service';
             $opposite = $table === 'invoice' ? 'legacy-extend' : 'legacy-buy';
-            foreach (['unlinked', $wrongUser, $partial, 'wrong-prefix', $opposite] as $id) {
-                $insert->execute([$id, 'example-user', $id, 'unpaid', null]);
+            $insertDraft = $pdo->prepare("INSERT INTO $table VALUES (?, ?, ?, ?, ?, ?)");
+            $draftValues = $table === 'invoice'
+                ? ['BUY', '', null, null, null]
+                : [json_encode(['discount_code' => 'SERVICE']), '{"discount_code":""}', null, '{}', '{invalid'];
+            foreach (['unlinked', $wrongUser, $partial, 'wrong-prefix', $opposite] as $index => $id) {
+                $insertDraft->execute([$id, 'example-user', $id, 'unpaid', null, $draftValues[$index]]);
             }
             sort($retained);
             $expected[$table] = $retained;
         }
+        $GLOBALS['releasedDiscounts'] = [];
         cancelPendingGatewayOrders('example-user');
+        $expectedReleases = [['BUY', 'example-user'], ['SERVICE', 'example-user']];
+        same($expectedReleases, $GLOBALS['releasedDiscounts']);
         foreach (['invoice' => 'id_invoice', 'service_other' => 'id'] as $table => $id) {
             $rows = $pdo->query('SELECT ' . $id . ' FROM ' . $table . ' ORDER BY ' . $id)->fetchAll(PDO::FETCH_COLUMN);
             same($expected[$table], $rows);
         }
-        same(14, (int) $pdo->query('SELECT COUNT(*) FROM Payment_report')->fetchColumn());
+        cancelPendingGatewayOrders('example-user');
+        same($expectedReleases, $GLOBALS['releasedDiscounts']);
+        same(14, (int) $pdo->query('SELECT COUNT(*) FROM payment_report')->fetchColumn());
     },
 ];
 

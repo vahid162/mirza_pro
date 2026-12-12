@@ -13,7 +13,7 @@ ini_set('error_log', 'error_log');
 
 list($headers, $data, $action) = apiRequestContext();
 $method = $_SERVER['REQUEST_METHOD'];
-$setting = select("setting", "*");
+$setting = config_all('setting');
 
 $editableColumns = [
     'name' => 'name_panel',
@@ -228,6 +228,7 @@ function panel_panel_edit(array $data, string $method): void
             sendJsonResponse(false, "panel name exits", [], 200);
         }
         update("invoice", "Service_location", $data['name'], "Service_location", $panel['name_panel']);
+        update("product", "Location", $data['name'], "Location", $panel['name_panel']);
     }
 
     // The panel/panels responses redact these, so a client that round-trips a
@@ -352,7 +353,7 @@ function panel_set_inbounds(array $data, string $method): void
             sendJsonResponse(false, "User Not Found", [], 200);
 
         if (!$isNewMarzban) {
-            foreach ($DataUserOut['proxies'] as $key => $value) {
+            foreach (array_keys($DataUserOut['proxies']) as $key) {
                 if ($key == "shadowsocks" || $key == "trojan") {
                     unset($DataUserOut['proxies'][$key]['password']);
                 } elseif ($key == "wireguard") {

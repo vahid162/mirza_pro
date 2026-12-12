@@ -69,6 +69,11 @@ function curl_errno($handle) { return $GLOBALS['fixture']['responses'][$GLOBALS[
 function curl_getinfo($handle, $option) { return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['status']; }
 function sendmessage(...$arguments) { $GLOBALS['fixture']['sent'][] = $arguments; }
 function update(...$arguments) { $GLOBALS['fixture']['updated'][] = $arguments; }
+function config_all(string $group): array
+{
+    if ($group !== 'setting') throw new RuntimeException('Unexpected config group in offline job');
+    return ['on_hold_day' => 1, 'id_support' => 'fixture-support'];
+}
 
 class FixtureStatement
 {
@@ -86,11 +91,10 @@ class FixturePDO
 function runActualJob(): void
 {
     $pdo = new FixturePDO();
-    $setting = ['on_hold_day' => 1, 'id_support' => 'fixture-support'];
     $textbotlang = ['users' => ['notify' => ['onHoldReminder' => '%s %s %s']]];
     $source = file_get_contents(__DIR__ . '/../cronbot/on_hold.php');
-    $offset = strpos($source, '$stmt = $pdo->prepare');
-    if ($offset === false) throw new RuntimeException('Job SQL entrypoint not found');
+    $offset = strpos($source, '$setting = config_all(');
+    if ($offset === false) throw new RuntimeException('Job configuration entrypoint not found');
     eval('namespace MirzaPanelTest; use \\RuntimeException; use \\Throwable; ' . substr($source, $offset));
 }
 function check($condition, string $description): void

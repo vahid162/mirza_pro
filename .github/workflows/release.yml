@@ -12,28 +12,56 @@ permissions:
   contents: read
 
 concurrency:
-  group: mirza-pro-release
+  group: mirza-pro-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   validate:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5'
-          extensions: curl, mbstring, zip, gd, dom, simplexml, xmlwriter, xmlreader, fileinfo, iconv, pdo_sqlite, bcmath
+          extensions: curl, mbstring, zip, gd, dom, simplexml, xmlwriter, xmlreader, fileinfo, iconv, pdo_mysql, pdo_sqlite, bcmath
           tools: composer
-      - name: Install locked dependencies
-        run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader --classmap-authoritative
-      - name: Run offline regression tests
-        run: php tests/run.php
+      - name: Install locked hosting dependencies
+        run: |
+          composer validate --no-check-publish
+          composer install --no-dev --no-interaction --no-progress --prefer-dist --no-plugins --no-scripts --optimize-autoloader --classmap-authoritative
+          composer check-platform-reqs --no-dev
+          php -r 'require "vendor/autoload.php"; exit(class_exists(Endroid\QrCode\Builder\Builder::class) ? 0 : 1);'
+      - name: Lint all PHP files
+        run: find . -type f -name '*.php' -print0 | xargs -0 -r php -l
       - name: Check browser module syntax
         run: |
-          node --input-type=module --check < app/assets/index-C-2a0Dur.js
-          node --input-type=module --check < panel/js/sort_keyboard.js
+          for file in app/assets/*.js app/js/*.js panel/js/*.js; do
+            node --input-type=module --check < "$file"
+          done
+      - name: Run offline regression tests
+        run: php tests/run.php
+      - name: Build and verify hosting bundle
+        id: bundle
+        run: |
+          python3 tests/ci-bundle.py dist
+          echo "version=$(cat version)" >> "$GITHUB_OUTPUT"
+      - name: Save tested release files
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosting-release
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     needs: validate
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -41,31 +69,17 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+      - uses: actions/download-artifact@v4
         with:
-          php-version: '8.5'
-          extensions: curl, mbstring, zip, gd, dom, simplexml, xmlwriter, xmlreader, fileinfo, iconv, pdo_sqlite, bcmath
-          tools: composer
-      - name: Install locked dependencies
-        run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader --classmap-authoritative
-      - name: Build hosting bundle
-        id: bundle
-        shell: bash
-        run: |
-          VERSION="$(tr -d '\r\n' < version)"
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          FILE="mirza-pro-host-${VERSION}.zip"
-          zip -r -q "../${FILE}" . -x '.git/*' '.github/*' 'tests/*' '.gitignore' 'install.sh'
-          mv "../${FILE}" .
-          sha256sum "$FILE" > "${FILE}.sha256"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "file=$FILE" >> "$GITHUB_OUTPUT"
-      - name: Publish fork release
+          name: hosting-release
+      - name: Publish verified fork release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ steps.bundle.outputs.version }}
-          FILE: ${{ steps.bundle.outputs.file }}
-        run: gh release create "$VERSION" "$FILE" "${FILE}.sha256" --target "$GITHUB_SHA" --title "Mirza Pro $VERSION" --notes-file RELEASE_NOTES.md --latest
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "# Mirza Pro $VERSION" RELEASE_NOTES.md
+          FILE="mirza-pro-host-${VERSION}.zip"
+          (cd dist && sha256sum --check "${FILE}.sha256")
+          gh release create "$VERSION" "dist/$FILE" "dist/${FILE}.sha256" --target "$GITHUB_SHA" --title "Mirza Pro $VERSION" --notes-file RELEASE_NOTES.md --latest

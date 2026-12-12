@@ -57,9 +57,9 @@ function renewalFixturePDO(): PDO
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $pdo->exec("CREATE TABLE product (Location TEXT, agent TEXT, code_product TEXT, one_buy_status TEXT, price_product REAL, name_product TEXT, Service_time INTEGER, Volume_constraint INTEGER)");
     $pdo->exec("INSERT INTO product VALUES ('panel-a', 'f', 'product-a', '0', 100, 'standard-plan', 30, 5)");
-    $pdo->exec("CREATE TABLE DiscountSell (code_product TEXT, code_panel TEXT, codeDiscount TEXT, agent TEXT, type TEXT, time INTEGER, limitDiscount INTEGER, usedDiscount INTEGER, useuser INTEGER, price REAL)");
-    $pdo->exec("INSERT INTO DiscountSell VALUES ('product-a', 'panel-code', 'TEST', 'f', 'extend', 0, 10, 0, 2, 10)");
-    $pdo->exec('CREATE TABLE Giftcodeconsumed (id_user TEXT, code TEXT)');
+    $pdo->exec("CREATE TABLE discountsell (code_product TEXT, code_panel TEXT, codeDiscount TEXT, agent TEXT, type TEXT, time INTEGER, limitDiscount INTEGER, usedDiscount INTEGER, useuser INTEGER, price REAL)");
+    $pdo->exec("INSERT INTO discountsell VALUES ('product-a', 'panel-code', 'TEST', 'f', 'extend', 0, 10, 0, 2, 10)");
+    $pdo->exec('CREATE TABLE giftcodeconsumed (id_user TEXT, code TEXT)');
     $pdo->exec('PRAGMA query_only = ON');
     return $pdo;
 }
@@ -172,6 +172,9 @@ $tests = [
     'missing and foreign invoices or panels stop before price and billing work' => static function () use ($reject, $valid): void {
         $base = renewalTestDefaults();
         $payload = ['Processing_value' => json_encode($valid)];
+        foreach ([-1, '-1'] as $negativeId) {
+            $reject(['Processing_value' => json_encode([...$valid, 'id_invoice' => $negativeId])], [], 'confirmserdiscount');
+        }
         $reject($payload, ['invoice' => false]);
         $reject($payload, ['invoice' => [...$base['invoice'], 'id_user' => 'another-user']]);
         $reject($payload, ['panel' => false]);
@@ -179,12 +182,15 @@ $tests = [
         $reject($payload, ['invoice' => [...$base['invoice'], 'Status' => 'cancelled']]);
         $reject(['Processing_value' => json_encode([...$valid, 'code_product' => 'removed-product'])]);
     },
-    'custom time and traffic must be present, numeric, finite and nonnegative' => static function () use ($reject, $valid): void {
+    'custom renewals require the matching product and finite nonnegative whole time and traffic' => static function () use ($reject, $valid): void {
         $base = renewalTestDefaults();
         $context = ['invoice' => [...$base['invoice'], 'name_product' => $base['textbotlang']['users']['customSellVolume']['btnVolume']]];
-        $custom = $valid + ['time' => 30, 'data_limit' => 5];
+        $custom = [...$valid, 'code_product' => 'customvolume', 'time' => 30, 'data_limit' => 5];
+        foreach (['product-a', 'custom_volume', -1] as $wrongProduct) {
+            $reject(['Processing_value' => json_encode([...$custom, 'code_product' => $wrongProduct])], $context);
+        }
         foreach (['time', 'data_limit'] as $key) {
-            foreach ([null, true, false, [], 'invalid', '-1', -1, '1e999'] as $value) {
+            foreach ([null, true, false, [], 'invalid', '-1', -1, 1.5, '1.5', '+1', ' 1', '1e2', '1e999', str_repeat('9', 400)] as $value) {
                 $state = $custom;
                 $state[$key] = $value;
                 $reject(['Processing_value' => json_encode($state)], $context);
@@ -205,11 +211,13 @@ $tests = [
         foreach (['confirmserivce' => 100, 'confirmserdiscount' => 90] as $callback => $price) {
             $result = renewalConfirmationRunner(['Processing_value' => json_encode($valid)], $callback);
             $check($result['continued'] && abs($result['price'] - $price) < 0.000001, 'Standard/discount renewal price changed');
-            $check($result['trace']['mutations'] === [], 'Pre-billing continuation must not perform financial writes');
+            $expected = $callback === 'confirmserdiscount' ? [['cancelPendingGatewayOrders', [$base['from_id']]]] : [];
+            $check($result['trace']['mutations'] === $expected, 'Only validated discount confirmation may cancel pending drafts before billing');
         }
         $context = ['invoice' => [...$base['invoice'], 'name_product' => $base['textbotlang']['users']['customSellVolume']['btnVolume']]];
         foreach ([['time' => 30, 'data_limit' => 5, 'price' => 100], ['time' => '30', 'data_limit' => '5', 'price' => 100], ['time' => 0, 'data_limit' => 0, 'price' => 0]] as $custom) {
-            $result = renewalConfirmationRunner(['Processing_value' => json_encode($valid + $custom)], 'confirmserivce', $context);
+            $state = [...$valid, 'code_product' => 'customvolume', 'time' => $custom['time'], 'data_limit' => $custom['data_limit']];
+            $result = renewalConfirmationRunner(['Processing_value' => json_encode($state)], 'confirmserivce', $context);
             $check($result['continued'] && abs($result['price'] - $custom['price']) < 0.000001, 'Valid custom plan price changed');
             $check($result['trace']['mutations'] === [], 'Custom continuation must not perform financial writes');
         }
