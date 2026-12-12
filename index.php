@@ -234,25 +234,10 @@ if ($user['User_Status'] == "block" && !in_array($from_id, $admin_ids)) {
     sendmessage($from_id, $textblock, null, 'html');
     return;
 }
+require_once __DIR__.'/db/idle_sessions.php';
 $sessionTimeoutMin = max(0, intval($setting['session_timeout_min'] ?? 0));
-$lastActive = intval($user['last_message_time']);
-if (
-    $sessionTimeoutMin > 0
-    && $lastActive > 0
-    && !in_array($user['step'], ['none', 'home', '', null, 'cart_to_cart_user', 'getresidcurrency', 'get_step_payment', 'get_step_payment_service', 'get_step_payment_buy', 'gettextticket', 'getextsupport', 'getmessageAsuser'], true)
-    && !in_array($from_id, $admin_ids)
-    && (time() - $lastActive) > $sessionTimeoutMin * 60
-    && !in_array($text, ['/start', 'start'], true)
-    && $datain != 'start'
-    && strpos((string) $text, '/start ') === false
-) {
-    update("user", "Processing_value", "0", "id", $from_id);
-    update("user", "Processing_value_one", "0", "id", $from_id);
-    update("user", "Processing_value_tow", "0", "id", $from_id);
-    update("user", "Processing_value_four", "0", "id", $from_id);
-    step('home', $from_id);
-    $pdo->prepare("UPDATE user SET last_message_time = ?, message_count = '1' WHERE id = ?")->execute([time(), $from_id]);
-    clearSelectCache('user');
+if (idleConversation($user,$sessionTimeoutMin,time(),in_array($from_id,$admin_ids),$text,$datain)) {
+    if (!closeIdleConversation($pdo,$user,time())) return;
     sendmessage($from_id, $textbotlang['users']['sessionExpired'], $keyboard, 'html');
     return;
 }
@@ -1246,58 +1231,25 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
-    $subscriptionurl = $DataUserOut['subscription_url'];
+    $subscriptionurl = $DataUserOut['subscription_url'] ?? null;
+    if (!is_string($subscriptionurl) || $subscriptionurl === '' || !mb_check_encoding($subscriptionurl, 'UTF-8')) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
+        return;
+    }
+    $bakinfos = json_encode([
+        'inline_keyboard' => [
+            [
+                ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
+            ]
+        ]
+    ]);
+    update("user", "Processing_value", $nameloc['username'], "id", $from_id);
     if ($marzban_list_get['type'] == "WGDashboard") {
-        $textsub = $textbotlang['users']['status']['subscriptionFile'];
-        $bakinfos = json_encode([
-            'inline_keyboard' => [
-                [
-                    ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
-                ]
-            ]
-        ]);
-        update("user", "Processing_value", $nameloc['username'], "id", $from_id);
-        $subscriptionurl = $DataUserOut['subscription_url'];
-        $urlimage = qrTempPath("{$marzban_list_get['inboundid']}_{$nameloc['username']}.conf");
-        file_put_contents($urlimage, $subscriptionurl);
-        telegram('senddocument', [
-            'chat_id' => $from_id,
-            'document' => new CURLFile($urlimage),
-            'reply_markup' => $bakinfos,
-            'caption' => $textsub,
-            'parse_mode' => "HTML",
-        ]);
-        unlink($urlimage);
+        sendConfigFile($from_id, $subscriptionurl, $textbotlang['users']['status']['subscriptionFile'], $bakinfos,
+            "{$marzban_list_get['inboundid']}_{$nameloc['username']}");
     } else {
-        $textsub = "
-{$textbotlang['users']['status']['linksub']}
-           
-<code>$subscriptionurl</code>";
-        $bakinfos = json_encode([
-            'inline_keyboard' => [
-                [
-                    ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
-                ]
-            ]
-        ]);
-        update("user", "Processing_value", $nameloc['username'], "id", $from_id);
-        $subscriptionurl = $DataUserOut['subscription_url'];
-        $randomString = bin2hex(random_bytes(3));
-        $urlimage = qrTempPath("$from_id$randomString.png");
-        $qrCode = createqrcode($subscriptionurl);
-        if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-            sendmessage($from_id, $textsub, $bakinfos, 'HTML');
-            return;
-        }
-        addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-        telegram('sendphoto', [
-            'chat_id' => $from_id,
-            'photo' => new CURLFile($urlimage),
-            'reply_markup' => $bakinfos,
-            'caption' => $textsub,
-            'parse_mode' => "HTML",
-        ]);
-        @unlink($urlimage);
+        $textsub = $textbotlang['users']['status']['linksub'] . "\n\n<code>" . qrEscape($subscriptionurl) . '</code>';
+        sendQrOrText($from_id, $subscriptionurl, $textsub, $bakinfos);
     }
 } elseif (preg_match('/removeauto-(\w+)/', $datain, $dataget)) {
     $id_invoice = $dataget[1];
@@ -1369,42 +1321,26 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
-    $config = "";
-    if ($dataget[2] == "1520") {
-        for ($i = 0; $i < count($DataUserOut['links']); ++$i) {
-            $randomString = bin2hex(random_bytes(3));
-            $urlimage = qrTempPath("$from_id$randomString.png");
-            $qrCode = createqrcode($DataUserOut['links'][$i]);
-            if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-                sendmessage($from_id, "<code>{$DataUserOut['links'][$i]}</code>", null, 'HTML');
-                continue;
-            }
-            addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-            telegram('sendphoto', [
-                'chat_id' => $from_id,
-                'photo' => new CURLFile($urlimage),
-                'caption' => "<code>{$DataUserOut['links'][$i]}</code>",
-                'parse_mode' => "HTML",
-            ]);
-            @unlink($urlimage);
+    $links = $DataUserOut['links'] ?? null;
+    $selection = $dataget[2];
+    if (!is_array($links) || !ctype_digit($selection)) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
+        return;
+    }
+    $selected = $selection === '1520' ? $links : [$links[$selection] ?? null];
+    $unique = [];
+    foreach ($selected as $link) {
+        if (is_string($link) && $link !== '' && mb_check_encoding($link, 'UTF-8')) {
+            $unique[$link] = $link;
         }
+    }
+    if (!$unique) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
         return;
     }
-    $randomString = bin2hex(random_bytes(3));
-    $urlimage = qrTempPath("$from_id$randomString.png");
-    $qrCode = createqrcode($DataUserOut['links'][$dataget[2]]);
-    if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-        sendmessage($from_id, "<code>{$DataUserOut['links'][$dataget[2]]}</code>", null, 'HTML');
-        return;
+    foreach ($unique as $link) {
+        sendQrOrText($from_id, $link, '<code>' . qrEscape($link) . '</code>');
     }
-    addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-    telegram('sendphoto', [
-        'chat_id' => $from_id,
-        'photo' => new CURLFile($urlimage),
-        'caption' => "<code>{$DataUserOut['links'][$dataget[2]]}</code>",
-        'parse_mode' => "HTML",
-    ]);
-    @unlink($urlimage);
 } elseif (preg_match('/changestatus_(\w+)/', $datain, $dataget)) {
     $statuschangeservice = config_get('shop', "statuschangeservice");
     if ($statuschangeservice == "offstatus") {

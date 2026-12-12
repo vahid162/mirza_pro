@@ -26,10 +26,10 @@ function executeQuery($pdo, $sql, $params) {
 }
 
 // Fetch count and sum for invoices
-$sqlInvoices = "SELECT COUNT(*) AS count, SUM(price_product) AS total_price, SUM(Volume) AS total_volume 
+$sqlInvoices = "SELECT COUNT(*) AS count, COALESCE(SUM(price_product),0) AS total_price, COALESCE(SUM(Volume),0) AS total_volume
                 FROM invoice 
                 WHERE (FROM_UNIXTIME(time_sell) BETWEEN :startDate AND :endDate) 
-                AND (status IN ('active', 'end_of_time', 'sendedwarn', 'send_on_hold')) 
+                AND (status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold'))
                 AND name_product != :testName";
 $params = [':startDate' => $datefirst, ':endDate' => $dateend, ':testName' => $textbotlang['common']['labels']['testServiceName']];
 $stmt = executeQuery($pdo, $sqlInvoices, $params);
@@ -58,11 +58,11 @@ $usernew = $stmt->fetchColumn() ?? 0;
 $datefirstextend = date("Y/m/d", strtotime("-1 day")) . " 00:00:00";
 $dateendextend = date("Y/m/d", strtotime("-1 day")) . " 23:59:59";
 
-$sqlExtensions = "SELECT COUNT(*) AS count, SUM(price) AS total_price 
+$sqlExtensions = "SELECT COUNT(*) AS count, COALESCE(SUM(price),0) AS total_price
                   FROM service_other 
                   WHERE (time BETWEEN :startDate AND :endDate) 
                   AND type = 'extend_user'
-                  AND status NOT IN ('unpaid', 'failed')";
+                  AND COALESCE(status, '') IN ('','paid')";
 $params = [':startDate' => $datefirstextend, ':endDate' => $dateendextend];
 $stmt = executeQuery($pdo, $sqlExtensions, $params);
 $result = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -72,18 +72,18 @@ $sumcountextend = number_format($result['total_price'] ?? 0);
 // Fetch top agents
 $sqlTopAgents = "
     SELECT u.id, u.username, 
-           (SELECT SUM(i.price_product) 
+           (SELECT COALESCE(SUM(i.price_product),0)
             FROM invoice i 
             WHERE i.id_user = u.id 
             AND (i.time_sell BETWEEN :startDate1 AND :endDate1) 
-            AND i.status IN ('active', 'end_of_time', 'sendedwarn', 'send_on_hold')) AS total_spent 
+            AND i.status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold')) AS total_spent
     FROM user u 
     WHERE u.agent IN ('n', 'n2') 
     AND EXISTS (SELECT 1 
                 FROM invoice i 
                 WHERE i.id_user = u.id 
                 AND (i.time_sell BETWEEN :startDate2 AND :endDate2) 
-                AND i.status IN ('active', 'end_of_time', 'sendedwarn', 'send_on_hold')) 
+                AND i.status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold'))
     ORDER BY total_spent DESC 
     LIMIT 3";
 
@@ -105,10 +105,10 @@ foreach ($listagentuser as $agent) {
 $panels = select("marzban_panel", "*", null, null, "fetchAll");
 $textpanel = $textbotlang['Admin']['report']['dailyPanelsTitle'];
 foreach ($panels as $panel) {
-    $sqlPanel = "SELECT COUNT(*) AS orders, SUM(price_product) AS total_price, SUM(Volume) AS total_volume 
+    $sqlPanel = "SELECT COUNT(*) AS orders, COALESCE(SUM(price_product),0) AS total_price, COALESCE(SUM(Volume),0) AS total_volume
                  FROM invoice 
                  WHERE (FROM_UNIXTIME(time_sell) BETWEEN :startDate AND :endDate) 
-                 AND (status IN ('active', 'end_of_time', 'sendedwarn', 'send_on_hold')) 
+                 AND (status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold'))
                  AND Service_location = :location 
                  AND name_product != :testName";
     $params = [':startDate' => $datefirst, ':endDate' => $dateend, ':location' => $panel['name_panel'], ':testName' => $textbotlang['common']['labels']['testServiceName']];
