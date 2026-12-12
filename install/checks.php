@@ -725,7 +725,7 @@ function mirza_install_webhook_secret(array $values): string
 
         $secret = $pdo->query("SELECT value FROM config WHERE scope = 'setting' AND name = 'webhook_secret'")->fetchColumn();
     } catch (Throwable $exception) {
-        error_log('Unable to read the webhook secret from the database: ' . $exception->getMessage());
+        error_log('Unable to read the webhook secret from the database.');
 
         return '';
     }

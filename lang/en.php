@@ -1706,6 +1706,7 @@ Status: approved (%s)',
                         'noneFound' => '❌ There is no bot',
                         'webhookRunning' => '📌 Performing webhook ...',
                         'webhookDone' => '✅ The webhook was performed successfully.',
+                        'webhookFailed' => '❌ Webhook registration failed for one or more bots. Retry from the agent bot menu.',
                         'activatedUrlAlt' => 'https://api.telegram.org/bot%s/sendmessage?chat_id=%s&text=✅ Dear user, your bot was installed successfully.',
                         'created' => '✅ The agent bot was created successfully.
 ⚙️ Bot username  : @%s

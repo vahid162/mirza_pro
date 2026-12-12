@@ -122,7 +122,7 @@ function getCrontabBinary()
 function runShellCommand($command)
 {
     if (!isShellExecAvailable()) {
-        error_log('shell_exec is not available; unable to run command: ' . $command);
+        error_log('shell_exec is not available; command skipped');
         return null;
     }
 
@@ -189,7 +189,7 @@ function ensureTableUtf8mb4($table)
         $pdo->exec("ALTER TABLE `{$table}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         return true;
     } catch (PDOException $e) {
-        error_log('Failed to convert table to utf8mb4: ' . $e->getMessage());
+        error_log('Failed to convert table to utf8mb4: ' . $e->getCode());
         return false;
     }
 }
@@ -231,7 +231,7 @@ function ensureCardNumberTableSupportsUnicode()
             }
         }
     } catch (\Throwable $e) {
-        error_log('Unexpected error while ensuring card_number utf8mb4 compatibility: ' . $e->getMessage());
+        error_log('Unexpected error while ensuring card_number utf8mb4 compatibility: ' . $e->getCode());
     }
 }
 
@@ -387,7 +387,7 @@ function ensureColumnExistsForUpdate($tableName, $fieldName, $valueSample = null
         addFieldToTable($tableName, $fieldName, $defaultValue, $datatype);
         $knownColumns[$columnKey] = true;
     } catch (PDOException $e) {
-        error_log('Failed to ensure column exists: ' . $e->getMessage());
+        error_log('Failed to ensure column exists: ' . $e->getCode());
     }
 }
 function update($table, $field, $newValue, $whereField = null, $whereValue = null)
@@ -421,7 +421,7 @@ function update($table, $field, $newValue, $whereField = null, $whereValue = nul
                 try {
                     $executeUpdate($valueToStore);
                 } catch (PDOException $retryException) {
-                    error_log('Retry after charset conversion failed: ' . $retryException->getMessage());
+                    error_log('Retry after charset conversion failed: ' . $retryException->getCode());
                     throw $retryException;
                 }
             } else {
@@ -436,19 +436,12 @@ function update($table, $field, $newValue, $whereField = null, $whereValue = nul
         }
     }
 
-    $date = date("Y-m-d H:i:s");
-    if (!isset($user['step'])) {
-        $user['step'] = '';
-    }
-    $sensitiveFields = ['password', 'token', 'password_panel', 'secret_code', 'datelogin'];
-    $logValue = in_array(strtolower((string) $field), $sensitiveFields, true)
-        ? '[redacted]'
-        : (is_scalar($valueToStore) ? $valueToStore : json_encode($valueToStore, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-    $logss = "{$table}_{$field}_{$logValue}_{$whereField}_{$whereValue}_{$user['step']}_$date";
+    // Never log a stored value, a user identifier or the contents of a conversation.
+    $logss = date('c') . ' update ' . $table . '.' . $field;
     if ($field != "message_count" && $field != "last_message_time") {
         $logDir = __DIR__ . '/storage';
         if (is_dir($logDir) || @mkdir($logDir, 0775, true)) {
-            @file_put_contents($logDir . '/log.txt', "\n" . $logss, @filesize($logDir . '/log.txt') > 5 * 1024 * 1024 ? 0 : FILE_APPEND);
+            @file_put_contents($logDir . '/log.txt', "\n" . $logss, FILE_APPEND | LOCK_EX);
         }
     }
 
@@ -568,7 +561,7 @@ function select($table, $field, $whereField = null, $whereValue = null, $type = 
         }
     } catch (PDOException $e) {
         $queryFailed = true;
-        error_log("Query failed: " . $e->getMessage());
+        error_log("Query failed: " . $e->getCode());
     }
 
     if (!$queryFailed && $useCache && $cacheKey !== null) {
@@ -593,7 +586,7 @@ function config_all(string $scope, bool $fresh = false): array
             $stmt->execute([$scope]);
             $cache[$scope] = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
         } catch (PDOException $e) {
-            error_log("Query failed: " . $e->getMessage());
+            error_log("Query failed: " . $e->getCode());
             return [];
         }
     }
@@ -666,7 +659,7 @@ function rowExists($table, $field, $value)
         $stmt->execute([$value]);
         return $stmt->fetchColumn() !== false;
     } catch (PDOException $e) {
-        error_log("Query failed: " . $e->getMessage());
+        error_log("Query failed: " . $e->getCode());
         return false;
     }
 }
@@ -698,7 +691,7 @@ function rate_arze()
     curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
     $response = curl_exec($ch);
     if ($response === false) {
-        error_log('rate_arze failed: ' . curl_error($ch));
+        error_log('rate_arze transport error ' . curl_errno($ch));
         return null;
     }
     $decoded = json_decode($response, true);
@@ -716,12 +709,12 @@ function updatePaymentMessageId($response, $orderId)
     }
 
     if (empty($response['ok'])) {
-        error_log("Failed to send payment message for order {$orderId}: " . json_encode($response));
+        error_log("Failed to send payment message for order {$orderId}: " . (int) ($response['error_code'] ?? 0));
         return false;
     }
 
     if (!isset($response['result']['message_id'])) {
-        error_log("Missing message_id for order {$orderId}: " . json_encode($response));
+        error_log("Missing message_id for order {$orderId}: " . (int) ($response['error_code'] ?? 0));
         return false;
     }
 
@@ -1858,7 +1851,7 @@ function addBackgroundImage($urlimage, $qrCodeResult, $backgroundPath)
     try {
         $backgroundImage = imagecreatefromjpeg($backgroundPath);
     } catch (Throwable $t) {
-        error_log("addBackgroundImage::EXCEPTION loading image: " . $t->getMessage());
+        error_log("addBackgroundImage::EXCEPTION loading image: " . $t->getCode());
     }
 
     if (!$backgroundImage) {
@@ -1931,62 +1924,92 @@ function isClientIpInRange($clientIp, $lowerBound, $upperBound)
     return strcmp($clientPacked, $lowerPacked) >= 0 && strcmp($clientPacked, $upperPacked) <= 0;
 }
 
-function webhookSecretMatches($secret)
+function validWebhookSecret($secret): bool
 {
-    $received = $_GET['secret'] ?? '';
-
-    return is_string($received) && $received !== '' && hash_equals($secret, $received);
+    return is_string($secret) && preg_match('/\A[A-Za-z0-9_-]{1,256}\z/', $secret) === 1;
 }
 
-function ensureWebhookSecret()
+function webhookSecretMatches($secret): bool
 {
-    global $domainhosts;
+    $received = $_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'] ?? null;
+    return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+        && validWebhookSecret($secret)
+        && validWebhookSecret($received)
+        && hash_equals($secret, $received);
+}
 
-    $stored = (string) (config_all('setting')['webhook_secret'] ?? '');
-    if ($stored !== '') {
-        return ['secret' => $stored, 'created' => false];
+function decodeTelegramWebhookUpdate(string $body): ?array
+{
+    $update = json_decode($body, true);
+    if (!is_array($update) || !is_int($update['update_id'] ?? null) || $update['update_id'] < 0 || count($update) < 2) {
+        return null;
     }
-
-    $secret = bin2hex(random_bytes(24));
-    config_set('setting', "webhook_secret", $secret);
-
-    $stored = (string) (config_all('setting', true)['webhook_secret'] ?? '');
-    if ($stored !== '') {
-        $secret = $stored;
+    foreach ($update as $key => $value) {
+        if ($key !== 'update_id' && (!is_array($value) || !$value)) {
+            return null;
+        }
     }
+    return $update;
+}
 
-    telegram('setWebhook', [
-        'url' => "https://$domainhosts/index.php?secret=$secret",
+function requireTelegramWebhookUpdate(): array
+{
+    $update = decodeTelegramWebhookUpdate((string) file_get_contents('php://input'));
+    if ($update === null) {
+        http_response_code(400);
+        exit;
+    }
+    return $update;
+}
+
+// Installation only. Never generate credentials or register a webhook from an incoming update.
+function registerMainWebhook(): bool
+{
+    global $pdo, $domainhosts;
+    $secret = config_get('setting', 'webhook_secret');
+    if ($secret === null || $secret === '') {
+        $stmt = $pdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', 'webhook_secret', ?) ON DUPLICATE KEY UPDATE value = IF(value IS NULL OR value = '', VALUES(value), value)");
+        $stmt->execute([bin2hex(random_bytes(24))]);
+        $secret = config_all('setting', true)['webhook_secret'] ?? null;
+    }
+    if (!validWebhookSecret($secret)) {
+        return false;
+    }
+    $response = telegram('setWebhook', [
+        'url' => "https://$domainhosts/index.php",
+        'secret_token' => $secret,
     ]);
-
-    return ['secret' => $secret, 'created' => true];
+    return ($response['ok'] ?? false) === true;
 }
 
-function setAgentWebhook($token, $id_user, $username, $secret)
+function setAgentWebhook($token, $id_user, $username, $secret): bool
 {
     global $domainhosts;
-
-    return telegram('setWebhook', [
-        'url' => "https://$domainhosts/vpnbot/{$id_user}{$username}/index.php?secret=$secret",
+    if (!is_string($token) || $token === '' || !validWebhookSecret($secret)
+        || !ctype_digit((string) $id_user) || !is_string($username)
+        || !preg_match('/\A[A-Za-z0-9_]+\z/', $username)) {
+        return false;
+    }
+    $response = telegram('setWebhook', [
+        'url' => "https://$domainhosts/vpnbot/{$id_user}{$username}/index.php",
+        'secret_token' => $secret,
     ], $token);
+    return ($response['ok'] ?? false) === true;
 }
 
-function ensureAgentWebhookSecret($bot)
+function registerExistingAgentWebhook(array $bot): bool
 {
-    $secret = (string) ($bot['webhook_secret'] ?? '');
-    if ($secret !== '') {
-        return ['secret' => $secret, 'created' => false];
+    global $pdo;
+    $secret = $bot['webhook_secret'] ?? '';
+    if ($secret === '') {
+        // Avoid the generic update logger for this credential.
+        $stmt = $pdo->prepare("UPDATE botsaz SET webhook_secret = ? WHERE id = ? AND (webhook_secret IS NULL OR webhook_secret = '')");
+        $stmt->execute([bin2hex(random_bytes(24)), $bot['id']]);
+        $stmt = $pdo->prepare("SELECT webhook_secret FROM botsaz WHERE id = ?");
+        $stmt->execute([$bot['id']]);
+        $secret = $stmt->fetchColumn();
     }
-
-    if (empty($bot['bot_token'])) {
-        return ['secret' => '', 'created' => false];
-    }
-
-    $secret = bin2hex(random_bytes(24));
-    update("botsaz", "webhook_secret", $secret, "bot_token", $bot['bot_token']);
-    setAgentWebhook($bot['bot_token'], $bot['id_user'], $bot['username'], $secret);
-
-    return ['secret' => $secret, 'created' => true];
+    return setAgentWebhook($bot['bot_token'], $bot['id_user'], $bot['username'], $secret);
 }
 
 function addCronIfNotExists($cronCommand)
@@ -2224,7 +2247,7 @@ function panelErrorText($rawError)
     if ($raw === '') {
         $raw = 'unknown error';
     }
-    error_log('Panel connection error: ' . $raw);
+    error_log('Panel connection error');
     $messages = $textbotlang['Admin']['managepanel']['panelConnection'] ?? [];
     if (empty($messages)) {
         return $raw;
@@ -2568,7 +2591,7 @@ function createqrcode($contents)
     try {
         return $builder->build();
     } catch (\Throwable $e) {
-        error_log('createqrcode failed: ' . $e->getMessage());
+        error_log('createqrcode failed: ' . $e->getCode());
         return null;
     }
 }

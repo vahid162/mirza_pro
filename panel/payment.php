@@ -29,7 +29,7 @@ try {
 } catch (Exception $e) {
   $total = 0;
   $payments = [];
-  flash('error', $textbotlang['panel']['paymentDbErrorTransactions'] . $e->getMessage());
+  flash('error', $textbotlang['panel']['paymentDbErrorTransactions'] . $e->getCode());
 }
 $totalPages = max(1, (int) ceil($total / $perPage));
 

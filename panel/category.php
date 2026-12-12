@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add')
     db_query($pdo, "UPDATE category SET display_order = id WHERE id = ?", [$pdo->lastInsertId()]);
     flash('success', $textbotlang['panel']['categoryAdded']);
   } catch (Exception $e) {
-    flash('error', $textbotlang['panel']['productDbError'] . $e->getMessage());
+    flash('error', $textbotlang['panel']['productDbError'] . $e->getCode());
   }
   header('Location: category.php');
   exit;
@@ -44,16 +44,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit'
       if ($pdo->inTransaction()) {
         $pdo->rollBack();
       }
-      flash('error', $textbotlang['panel']['productErrorPrefix'] . $e->getMessage());
+      flash('error', $textbotlang['panel']['productErrorPrefix'] . $e->getCode());
     }
   }
   header('Location: category.php');
   exit;
 }
 
-if (isset($_GET['delete'])) {
-  csrf_check_get();
-  db_query($pdo, "DELETE FROM category WHERE id = ?", [(int) $_GET['delete']]);
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete'])) {
+  csrf_check_post();
+  db_query($pdo, "DELETE FROM category WHERE id = ?", [(int) $_POST['delete']]);
   flash('success', $textbotlang['panel']['categoryDeleted']);
   header('Location: category.php');
   exit;
@@ -118,11 +118,13 @@ include __DIR__ . '/inc/layout_head.php';
                     onclick="openEditModal(<?= htmlspecialchars(json_encode($c + ['position' => $i - 1]), ENT_QUOTES) ?>)">
                     <?= icon('edit', 13) ?>
                   </button>
-                  <a href="category.php?delete=<?= (int) $c['id'] ?>&_csrf=<?= csrf_token() ?>"
+                  <form method="post" action="category.php" style="display:contents">
+                    <?php panel_action_fields(['delete' => (int) $c['id']]); ?>
+                    <button type="submit"
                     class="btn btn-no btn-sm btn-icon" title="<?= htmlspecialchars($textbotlang['panel']['productDeleteBtn']) ?>"
                     data-confirm="<?= htmlspecialchars($textbotlang['panel']['categoryDeleteConfirm']) ?>">
-                    <?= icon('trash', 13) ?>
-                  </a>
+                    <?= icon('trash', 13) ?></button>
+                  </form>
                 </div>
               </td>
             </tr>

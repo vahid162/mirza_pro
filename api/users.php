@@ -63,7 +63,7 @@ function usr_users(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in users: " . $e->getMessage());
+        error_log("Database error in users: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -140,7 +140,7 @@ function usr_user(array $data, string $method): void
             ]
         ]);
     } catch (Exception $e) {
-        error_log("Database error in user: " . $e->getMessage());
+        error_log("Database error in user: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -208,7 +208,7 @@ function usr_user_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in user_add: " . $e->getMessage());
+        error_log("Error in user_add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while adding user");
     }
 }
@@ -514,7 +514,7 @@ function usr_affiliates_users(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in users: " . $e->getMessage());
+        error_log("Database error in users: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -640,8 +640,6 @@ function usr_active_bot_agent(array $data, string $method): void
     $new_code = str_replace('BotTokenNew', $data['token'], $contentconfig);
     file_put_contents($dirsource . "/config.php", $new_code);
     $agent_secret = bin2hex(random_bytes(24));
-    setAgentWebhook($data['token'], $data['chat_id'], $botUsername, $agent_secret);
-    file_get_contents(sprintf($textbotlang['Admin']['agentbot']['activatedUrl'], $data['token'], $data['chat_id']));
     $datasetting = json_encode(array(
         "minpricetime" => 4000,
         "pricetime" => 4000,
@@ -664,6 +662,10 @@ function usr_active_bot_agent(array $data, string $method): void
         ':hide_panel' => $value,
         ':webhook_secret' => $agent_secret,
     ]);
+    if (!setAgentWebhook($data['token'], $data['chat_id'], $botUsername, $agent_secret)) {
+        sendJsonResponse(false, "Agent saved. Retry webhook registration from the administration menu.", [], 502);
+    }
+    @file_get_contents(sprintf($textbotlang['Admin']['agentbot']['activatedUrl'], $data['token'], $data['chat_id']));
     sendJsonResponse(true, "Successful");
 }
 

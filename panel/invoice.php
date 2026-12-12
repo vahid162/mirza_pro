@@ -29,7 +29,7 @@ try {
 } catch (Exception $e) {
   $total = 0;
   $invoices = [];
-  flash('error', $textbotlang['panel']['invoiceDbError'] . $e->getMessage());
+  flash('error', $textbotlang['panel']['invoiceDbError'] . $e->getCode());
 }
 $totalPages = max(1, (int) ceil($total / $perPage));
 

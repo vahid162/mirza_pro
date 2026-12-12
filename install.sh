@@ -1974,42 +1974,6 @@ restore_vpnbots() {
 }
 export -f restore_vpnbots
 
-set_vpnbot_webhooks() {
-    local config="$1"
-    [ -f "$config" ] || return 0
-    local dbhost dbname dbuser dbpass domain rows id user token secret hook_url fail=0
-    dbhost=$(grep '^\$dbhost' "$config" | cut -d"'" -f2)
-    dbname=$(grep '^\$dbname' "$config" | cut -d"'" -f2)
-    dbuser=$(grep '^\$usernamedb' "$config" | cut -d"'" -f2)
-    dbpass=$(grep '^\$passworddb' "$config" | cut -d"'" -f2)
-    domain=$(grep '^\$domainhosts' "$config" | cut -d"'" -f2 | cut -d'/' -f1)
-    [ -z "$dbhost" ] && dbhost="localhost"
-    [ -n "$dbname" ] && [ -n "$dbuser" ] && [ -n "$domain" ] || return 0
-    command -v mysql >/dev/null 2>&1 || return 0
-    rows=$(mysql -h "$dbhost" -u "$dbuser" -p"$dbpass" -N -B \
-        -e "SELECT id_user, username, bot_token, IFNULL(webhook_secret, '') FROM botsaz;" "$dbname" 2>/dev/null) \
-        || rows=$(mysql -h "$dbhost" -u "$dbuser" -p"$dbpass" -N -B \
-            -e "SELECT id_user, username, bot_token, '' FROM botsaz;" "$dbname" 2>/dev/null) \
-        || return 0
-    [ -n "$rows" ] || return 0
-    while IFS=$'\t' read -r id user token secret; do
-        [ -n "$id" ] && [ -n "$user" ] && [ -n "$token" ] || continue
-        if [ -z "$secret" ] || [ "$secret" = "NULL" ]; then
-            secret=$(openssl rand -hex 24)
-            mysql -h "$dbhost" -u "$dbuser" -p"$dbpass" \
-                -e "UPDATE botsaz SET webhook_secret = '$secret' WHERE bot_token = '$token';" "$dbname" >/dev/null 2>&1 \
-                || secret=""
-        fi
-        hook_url="https://${domain}/vpnbot/${id}${user}/index.php"
-        [ -n "$secret" ] && hook_url="${hook_url}?secret=${secret}"
-        curl -s --max-time 15 -o /dev/null \
-            -F "url=${hook_url}" \
-            "https://api.telegram.org/bot${token}/setWebhook" || fail=$((fail + 1))
-    done <<< "$rows"
-    [ "$fail" -eq 0 ]
-}
-export -f set_vpnbot_webhooks
-
 # Whole-server pre-flight before installing
 preflight() {
     local ok=1
@@ -2681,18 +2645,13 @@ EOF
     # ╭──────────────────────── PHASE: WEBHOOK ─────────────────────╮
     if ! phase_done WEBHOOK; then
         sleep 1
-        run_step "Setting Telegram webhook" \
-            "curl -s -F \"url=https://${YOUR_DOMAIN}/index.php\" \"https://api.telegram.org/bot${YOUR_BOT_TOKEN}/setWebhook\"" \
-            || { show_step_error; install_pause "Setting Telegram webhook"; }
-
-        MESSAGE="✅ The Mirza bot is installed! for start the bot send /start command."
-        curl -s -X POST "https://api.telegram.org/bot${YOUR_BOT_TOKEN}/sendMessage" -d chat_id="${YOUR_CHAT_ID}" -d text="$MESSAGE" > /dev/null 2>&1
-        sleep 3
         run_step "Starting Apache" "systemctl start apache2" \
             || { show_step_error; install_pause "Starting Apache"; }
         sleep 5
-        run_step "Initializing database tables" "cd '$BOT_DIR' && php${PHP_VER} table.php" \
-            || { show_step_error; install_pause "Initializing database tables"; }
+        run_step "Initializing database tables and setting Telegram webhook" "cd '$BOT_DIR' && php${PHP_VER} table.php" \
+            || { show_step_error; install_pause "Initializing database tables and setting Telegram webhook"; }
+        MESSAGE="✅ The Mirza bot is installed! for start the bot send /start command."
+        curl -s -X POST "https://api.telegram.org/bot${YOUR_BOT_TOKEN}/sendMessage" -d chat_id="${YOUR_CHAT_ID}" -d text="$MESSAGE" > /dev/null 2>&1
         mark_phase WEBHOOK
     fi
     # ╰─────────────────────────────────────────────────────────────╯
@@ -2931,13 +2890,11 @@ EOF
         fi
     fi
     if [ -f "$CONFIG_PATH" ]; then
-        URL_PATH=$(grep "^\$domainhosts" "$CONFIG_PATH" | cut -d"'" -f2)
-        if [ -n "$URL_PATH" ]; then
-            run_step "Updating database tables" "curl -s 'https://$URL_PATH/table.php' > /dev/null" \
-                || echo -e "\e[91mSetup script execution failed! Check logs.\033[0m"
-        fi
-        run_step "Setting vpnbot webhooks" "set_vpnbot_webhooks '$CONFIG_PATH'" \
-            || echo -e "\e[93mWarning: vpnbot webhook update failed.\033[0m"
+        # Credentials stay in PHP, never in the shell command or webhook URL.
+        run_step "Updating database tables" "cd '$BOT_DIR' && php table.php" \
+            || { show_step_error; return 1; }
+        run_step "Setting vpnbot webhooks" "cd '$BOT_DIR' && php table.php --register-agent-webhooks" \
+            || { show_step_error; return 1; }
     fi
     rm -rf "$TEMP_DIR"
     echo -e "\n\e[92mMirza Bot updated to latest version successfully!\033[0m"
@@ -3258,10 +3215,7 @@ EOF
     a2enmod rewrite
     systemctl restart apache2
     echo -e "\033[33mUpdating Webhook and Tables...\033[0m"
-    curl -F "url=https://${DOMAIN_NAME}/index.php" \
-         "https://api.telegram.org/bot${OLD_API_KEY}/setWebhook"
-    sleep 2
-    curl -k "https://${DOMAIN_NAME}/table.php" > /dev/null 2>&1
+    (cd "$NEW_BOT_DIR" && php table.php) || { echo "Failed to initialize tables and webhook."; return 1; }
     ensure_cron || echo -e "\033[33mWarning: cron is not installed or not running.\033[0m"
     sed -i 's/\r$//' /root/install.sh
     chmod +x /root/install.sh

@@ -100,7 +100,7 @@ function panel_panels(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in panel: " . $e->getMessage());
+        error_log("Database error in panel: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -129,7 +129,7 @@ function panel_panel(array $data, string $method): void
             'category' => select("category", "*", null, null, "fetchAll"),
         ]);
     } catch (Exception $e) {
-        error_log("Database error in panel: " . $e->getMessage());
+        error_log("Database error in panel: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -205,7 +205,7 @@ function panel_panel_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in panel_add: " . $e->getMessage());
+        error_log("Error in panel_add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while adding panel");
     }
 }
@@ -294,7 +294,7 @@ function panel_panel_edit(array $data, string $method): void
         sendJsonResponse(true, "panel updated successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in panel_edit: " . $e->getMessage());
+        error_log("Error in panel_edit: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while editing panel");
     }
 }
@@ -318,7 +318,7 @@ function panel_panel_delete(array $data, string $method): void
         sendJsonResponse(true, "panel delete successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in panel delete : " . $e->getMessage());
+        error_log("Error in panel delete : " . $e->getCode());
         sendJsonResponse(false, "An error occurred while delete panel");
     }
 }

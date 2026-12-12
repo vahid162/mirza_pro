@@ -148,10 +148,12 @@ $initials = mb_strtoupper(mb_substr($currentUser, 0, 1, 'UTF-8'), 'UTF-8');
             <span class="nav-icon"><?= icon('settings') ?></span><span
               class="nav-label"><?= $textbotlang['panel']['layoutProfileMenuLabel'] ?></span>
           </a>
-          <a href="logout.php" class="nav-item" title="<?= $textbotlang['panel']['layoutPageTitleLogout'] ?>">
+          <form method="post" action="logout.php" style="display:contents">
+            <?php panel_action_fields(); ?>
+            <button type="submit" class="nav-item" title="<?= $textbotlang['panel']['layoutPageTitleLogout'] ?>">
             <span class="nav-icon"><?= icon('logout') ?></span><span
-              class="nav-label"><?= $textbotlang['panel']['layoutNotificationsLabel'] ?></span>
-          </a>
+              class="nav-label"><?= $textbotlang['panel']['layoutNotificationsLabel'] ?></span></button>
+          </form>
         </div>
       </nav>
       <div class="sidebar-foot">
@@ -180,8 +182,11 @@ $initials = mb_strtoupper(mb_substr($currentUser, 0, 1, 'UTF-8'), 'UTF-8');
           <?php include __DIR__ . '/lang_menu.php'; ?>
           <a href="settings.php" class="icon-btn"
             title="<?= $textbotlang['panel']['layoutPageTitleSettings'] ?>"><?= icon('settings', 16) ?></a>
-          <a href="logout.php" class="icon-btn"
-            title="<?= $textbotlang['panel']['layoutPageTitleLogout'] ?>"><?= icon('logout', 16) ?></a>
+          <form method="post" action="logout.php" style="display:contents">
+            <?php panel_action_fields(); ?>
+            <button type="submit" class="icon-btn"
+            title="<?= $textbotlang['panel']['layoutPageTitleLogout'] ?>"><?= icon('logout', 16) ?></button>
+          </form>
         </div>
       </header>
       <main class="content">

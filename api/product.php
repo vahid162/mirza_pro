@@ -56,7 +56,7 @@ function prod_products(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in product: " . $e->getMessage());
+        error_log("Database error in product: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -89,7 +89,7 @@ function prod_product(array $data, string $method): void
             'category' => $category,
         ]);
     } catch (Exception $e) {
-        error_log("Database error in product: " . $e->getMessage());
+        error_log("Database error in product: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -152,7 +152,7 @@ function prod_product_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in product_add: " . $e->getMessage());
+        error_log("Error in product_add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while editing product");
     }
 }
@@ -226,7 +226,7 @@ function prod_product_edit(array $data, string $method): void
         sendJsonResponse(true, "product updated successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in product_edit: " . $e->getMessage());
+        error_log("Error in product_edit: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while adding product");
     }
 }
@@ -249,7 +249,7 @@ function prod_product_delete(array $data, string $method): void
         sendJsonResponse(true, "product delete successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in product delete : " . $e->getMessage());
+        error_log("Error in product delete : " . $e->getCode());
         sendJsonResponse(false, "An error occurred while delete prodcut");
     }
 }

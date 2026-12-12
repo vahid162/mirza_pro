@@ -10,8 +10,8 @@ if (!empty($_SESSION['admin_user'])) {
 
 $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-  $username = trim($_POST['username'] ?? '');
-  $password = $_POST['password'] ?? '';
+  $username = is_string($_POST['username'] ?? null) ? trim($_POST['username']) : '';
+  $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
   $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
 
   if (!csrf_check_value($_POST['_csrf'] ?? '')) {
@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   } elseif (!check_login_rate($ip)) {
 
     $error = $textbotlang['panel']['loginTooManyAttempts'];
-    error_log("Login rate limit hit for IP: $ip username: $username");
+    error_log('Panel login rate limit reached');
   } else {
 
     $admin = select("admin", "*", "username", $username, "select");
@@ -39,21 +39,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($isCorrect && $admin && $admin['rule'] === 'administrator') {
 
-      if (!str_starts_with($admin['password'], '$2')) {
-        $hash = password_hash($password, PASSWORD_BCRYPT, ['cost' => 12]);
-        update("admin", "password", $hash, "username", $username);
+      if (!$storedIsHash) {
+        $admin['password'] = password_hash($password, PASSWORD_BCRYPT, ['cost' => 12]);
+        update("admin", "password", $admin['password'], "username", $username);
       }
       clear_login_rate($ip);
-      session_regenerate_id(true);
-      $_SESSION['admin_user'] = $admin['username'];
-      $_SESSION['login_time'] = time();
+      panel_session_login($admin);
       $_SESSION['show_donate'] = true;
       flash('success', $textbotlang['panel']['loginWelcomeBack'] . $admin['username']);
       header('Location: index.php');
       exit;
     } else {
       $error = $textbotlang['panel']['loginWrongCredentials'];
-      error_log("Failed login for username: $username from IP: $ip");
+      error_log('Panel login failed');
     }
   }
 }
@@ -98,7 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           <div class="field">
             <label for="username"><?= $textbotlang['panel']['loginFooter'] ?></label>
             <input type="text" id="username" name="username" class="input" placeholder="admin"
-              value="<?= htmlspecialchars($_POST['username'] ?? '') ?>" autocomplete="username" required autofocus
+              value="<?= htmlspecialchars($username ?? '') ?>" autocomplete="username" required autofocus
               maxlength="100">
           </div>
           <div class="field">

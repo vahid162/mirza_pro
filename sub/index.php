@@ -29,6 +29,6 @@ try {
     }
     echo $config;
 } catch (Throwable $e) {
-    error_log('sub endpoint error: ' . $e->getMessage());
+    error_log('sub endpoint error: ' . $e->getCode());
     echo "Error!";
 }

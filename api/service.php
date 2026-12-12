@@ -49,7 +49,7 @@ function svc_services(array $data, string $method): void
         $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
         sendJsonResponse(true, "Successful", $users);
     } catch (Exception $e) {
-        error_log("Database error in services: " . $e->getMessage());
+        error_log("Database error in services: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }

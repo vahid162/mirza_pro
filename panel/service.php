@@ -31,7 +31,7 @@ try {
 } catch (Exception $e) {
   $total = 0;
   $services = [];
-  error_log('service.php error: ' . $e->getMessage());
+  error_log('service.php error: ' . $e->getCode());
 }
 $totalPages = max(1, (int) ceil($total / $perPage));
 

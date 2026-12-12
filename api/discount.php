@@ -51,7 +51,7 @@ function disc_discounts(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in discount: " . $e->getMessage());
+        error_log("Database error in discount: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -75,7 +75,7 @@ function disc_discount(array $data, string $method): void
             'discount' => $discount,
         ]);
     } catch (Exception $e) {
-        error_log("Database error in discount: " . $e->getMessage());
+        error_log("Database error in discount: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -117,7 +117,7 @@ function disc_discount_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in Discount add: " . $e->getMessage());
+        error_log("Error in Discount add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while editing Discount");
     }
 }
@@ -140,7 +140,7 @@ function disc_discount_delete(array $data, string $method): void
         sendJsonResponse(true, "Discount delete successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in Discount delete : " . $e->getMessage());
+        error_log("Error in Discount delete : " . $e->getCode());
         sendJsonResponse(false, "An error occurred while delete Discount");
     }
 }
@@ -185,7 +185,7 @@ function disc_discount_sell_lists(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in discount: " . $e->getMessage());
+        error_log("Database error in discount: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -217,7 +217,7 @@ function disc_discount_sell(array $data, string $method): void
             'discount' => $discount,
         ]);
     } catch (Exception $e) {
-        error_log("Database error in discount: " . $e->getMessage());
+        error_log("Database error in discount: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -240,7 +240,7 @@ function disc_discount_sell_delete(array $data, string $method): void
         sendJsonResponse(true, "DiscountSell delete successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in DiscountSell delete : " . $e->getMessage());
+        error_log("Error in DiscountSell delete : " . $e->getCode());
         sendJsonResponse(false, "An error occurred while delete DiscountSell");
     }
 }
@@ -289,7 +289,7 @@ function disc_discount_sell_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in Discount add: " . $e->getMessage());
+        error_log("Error in Discount add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while editing Discount");
     }
 }

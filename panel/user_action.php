@@ -1,24 +1,12 @@
 <?php
 require_once __DIR__ . '/inc/config.php';
 require_auth();
-csrf_check_get();
+csrf_check_post();
 
-$action = $_GET['action'] ?? '';
-$id     = (int)($_GET['id'] ?? 0);
+$action = $_POST['action'] ?? '';
+$id     = (int)($_POST['id'] ?? 0);
 
-$allowed_back = ['users.php', 'user.php'];
-$rawBack = $_GET['back'] ?? '';
-$back = 'users.php'; 
-foreach ($allowed_back as $allowed) {
-    if (strpos($rawBack, $allowed) === 0) {
-        
-        $base = explode('?', $rawBack)[0];
-        $back = $base . ($id ? "?id=$id" : '');
-        break;
-    }
-}
-
-if ($rawBack === 'users.php') $back = 'users.php';
+$back = ($_POST['back'] ?? '') === 'user.php' && $id > 0 ? "user.php?id=$id" : 'users.php';
 
 if (!$id) {
     flash('error', $textbotlang['panel']['userActionInvalidUserId']);
@@ -38,7 +26,6 @@ switch ($action) {
         } else {
             update("user", "User_Status", "block", "id", $id);
             flash('success', sprintf($textbotlang['panel']['userActionUserBlockedSuccess'], $id));
-            error_log("Admin {$_SESSION['admin_user']} blocked user $id");
         }
         break;
 
@@ -48,7 +35,6 @@ switch ($action) {
         } else {
             update("user", "User_Status", "active", "id", $id);
             flash('success', sprintf($textbotlang['panel']['userActionUserUnblockedSuccess'], $id));
-            error_log("Admin {$_SESSION['admin_user']} unblocked user $id");
         }
         break;
 

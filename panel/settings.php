@@ -5,9 +5,9 @@ require_auth();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'change_password') {
     csrf_check_post();
-    $cur = $_POST['current_password'] ?? '';
-    $new = $_POST['new_password'] ?? '';
-    $confirm = $_POST['confirm_password'] ?? '';
+    $cur = is_string($_POST['current_password'] ?? null) ? $_POST['current_password'] : '';
+    $new = is_string($_POST['new_password'] ?? null) ? $_POST['new_password'] : '';
+    $confirm = is_string($_POST['confirm_password'] ?? null) ? $_POST['confirm_password'] : '';
     $admin = db_fetch($pdo, "SELECT * FROM admin WHERE username = ?", [$_SESSION['admin_user']]);
     $storedPassword = (string) ($admin['password'] ?? '');
     $storedIsHash = str_starts_with($storedPassword, '$2') || str_starts_with($storedPassword, '$argon2');
@@ -20,7 +20,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'chang
     } elseif (strlen($new) < 6) {
         flash('error', $textbotlang['panel']['settingsPasswordMinLength']);
     } else {
-        update("admin", "password", password_hash($new, PASSWORD_BCRYPT, ['cost' => 12]), "username", $_SESSION['admin_user']);
+        $admin['password'] = password_hash($new, PASSWORD_BCRYPT, ['cost' => 12]);
+        update("admin", "password", $admin['password'], "username", $_SESSION['admin_user']);
+        panel_session_login($admin);
         flash('success', $textbotlang['panel']['settingsPasswordChanged']);
     }
     header('Location: settings.php?tab=security');
@@ -199,7 +201,10 @@ include __DIR__ . '/inc/layout_head.php';
                 <div>
                     <div class="card-title"><?= $textbotlang['panel']['settingsLogoutBtn'] ?></div>
                 </div>
-                <a href="logout.php" class="btn btn-no btn-sm"><?= icon('logout', 13) ?> <?= $textbotlang['panel']['settingsSystemInfoTitle'] ?></a>
+                <form method="post" action="logout.php" style="display:contents">
+                  <?php panel_action_fields(); ?>
+                  <button type="submit" class="btn btn-no btn-sm"><?= icon('logout', 13) ?> <?= $textbotlang['panel']['settingsSystemInfoTitle'] ?></button>
+                </form>
             </div>
             <div class="kv-list">
                 <div class="kv">

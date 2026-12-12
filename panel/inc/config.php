@@ -1,14 +1,9 @@
 <?php
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path' => '/',
-        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
-}
+require_once __DIR__ . '/auth.php';
+panel_session_configure();
+header('Referrer-Policy: same-origin');
+header('X-Frame-Options: SAMEORIGIN');
 
 require __DIR__ . '/../../config.php';
 require __DIR__ . '/../../function.php';
@@ -21,10 +16,9 @@ if (!is_string($panelLang) || !isset($panelLanguages[$panelLang])) {
     $panelLang = 'fa';
 }
 if (isset($_GET['lang'])) {
-    setcookie('panel_lang', $panelLang, ['expires' => time() + 31536000, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+    setcookie('panel_lang', $panelLang, ['expires' => time() + 31536000] + panel_cookie_options());
 }
 $textbotlang = languagechange(null, $panelLang);
 
 require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/helpers.php';

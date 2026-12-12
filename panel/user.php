@@ -230,15 +230,19 @@ include __DIR__ . '/inc/layout_head.php';
                 </button>
                 <div style="height:1px;background:var(--bd);margin:2px 0"></div>
                 <?php if ($isBlocked): ?>
-                    <a href="user_action.php?action=unblock&id=<?= $id ?>&_csrf=<?= csrf_token() ?>&back=user.php"
+                    <form method="post" action="user_action.php" style="display:contents">
+                      <?php panel_action_fields(['action' => 'unblock', 'id' => $id, 'back' => 'user.php']); ?>
+                      <button type="submit"
                         class="btn btn-ok btn-sm" style="justify-content:center" data-confirm="<?= htmlspecialchars($textbotlang['panel']['userConfirmUnblockUser']) ?>">
-                        <?= icon('check', 13) ?> <?= $textbotlang['panel']['userColDate'] ?>
-                    </a>
+                        <?= icon('check', 13) ?> <?= $textbotlang['panel']['userColDate'] ?></button>
+                    </form>
                 <?php else: ?>
-                    <a href="user_action.php?action=block&id=<?= $id ?>&_csrf=<?= csrf_token() ?>&back=user.php"
+                    <form method="post" action="user_action.php" style="display:contents">
+                      <?php panel_action_fields(['action' => 'block', 'id' => $id, 'back' => 'user.php']); ?>
+                      <button type="submit"
                         class="btn btn-no btn-sm" style="justify-content:center" data-confirm="<?= htmlspecialchars($textbotlang['panel']['userConfirmBlockUser']) ?>">
-                        <?= icon('block', 13) ?> <?= $textbotlang['panel']['userNoTransactionForUser'] ?>
-                    </a>
+                        <?= icon('block', 13) ?> <?= $textbotlang['panel']['userNoTransactionForUser'] ?></button>
+                    </form>
                 <?php endif; ?>
             </div>
         </div>

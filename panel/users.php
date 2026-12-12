@@ -36,7 +36,7 @@ try {
 } catch (Exception $e) {
     $total = 0;
     $users = [];
-    error_log('users.php: ' . $e->getMessage());
+    error_log('users.php: ' . $e->getCode());
 }
 
 $totalPages = max(1, (int) ceil($total / $perPage));
@@ -186,17 +186,21 @@ include __DIR__ . '/inc/layout_head.php';
                                         <?= icon('eye', 14) ?>
                                     </a>
                                     <?php if ($isBlocked): ?>
-                                        <a href="user_action.php?action=unblock&id=<?= (int) $u['id'] ?>&_csrf=<?= csrf_token() ?>&back=users.php"
+                                        <form method="post" action="user_action.php" style="display:contents">
+                                          <?php panel_action_fields(['action' => 'unblock', 'id' => (int) $u['id'], 'back' => 'users.php']); ?>
+                                          <button type="submit"
                                             class="btn btn-ok btn-sm btn-icon" title="<?= htmlspecialchars($textbotlang['panel']['usersUnblockBtn']) ?>"
                                             data-confirm="<?= htmlspecialchars(sprintf($textbotlang['panel']['usersConfirmUnblockUser'], $name, $u['id'])) ?>">
-                                            <?= icon('check', 13) ?>
-                                        </a>
+                                            <?= icon('check', 13) ?></button>
+                                        </form>
                                     <?php else: ?>
-                                        <a href="user_action.php?action=block&id=<?= (int) $u['id'] ?>&_csrf=<?= csrf_token() ?>&back=users.php"
+                                        <form method="post" action="user_action.php" style="display:contents">
+                                          <?php panel_action_fields(['action' => 'block', 'id' => (int) $u['id'], 'back' => 'users.php']); ?>
+                                          <button type="submit"
                                             class="btn btn-no btn-sm btn-icon" title="<?= htmlspecialchars($textbotlang['panel']['usersBlockBtn']) ?>"
                                             data-confirm="<?= htmlspecialchars(sprintf($textbotlang['panel']['usersConfirmBlockUser'], $name, $u['id'])) ?>">
-                                            <?= icon('block', 13) ?>
-                                        </a>
+                                            <?= icon('block', 13) ?></button>
+                                        </form>
                                     <?php endif; ?>
                                 </div>
                             </td>

@@ -26,7 +26,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add')
     db_query($pdo, "UPDATE product SET display_order = id, limit_ip = ? WHERE id = ?", [max(0, (int) ($_POST['limit_ip'] ?? 0)), $pdo->lastInsertId()]);
     flash('success', $textbotlang['panel']['productAddedPrefix'] . $name . $textbotlang['panel']['productAddedSuffix']);
   } catch (Exception $e) {
-    flash('error', $textbotlang['panel']['productDbError'] . $e->getMessage());
+    flash('error', $textbotlang['panel']['productDbError'] . $e->getCode());
   }
   header('Location: product.php');
   exit;
@@ -74,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'bulk'
     if ($pdo->inTransaction()) {
       $pdo->rollBack();
     }
-    flash('error', $bt['bulkErrPrefix'] . $e->getMessage());
+    flash('error', $bt['bulkErrPrefix'] . $e->getCode());
   }
   header('Location: product.php');
   exit;
@@ -101,16 +101,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit'
       if ($pdo->inTransaction()) {
         $pdo->rollBack();
       }
-      flash('error', $textbotlang['panel']['productErrorPrefix'] . $e->getMessage());
+      flash('error', $textbotlang['panel']['productErrorPrefix'] . $e->getCode());
     }
   }
   header('Location: product.php');
   exit;
 }
 
-if (isset($_GET['delete'])) {
-  csrf_check_get();
-  db_query($pdo, "DELETE FROM product WHERE id = ?", [(int) $_GET['delete']]);
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete'])) {
+  csrf_check_post();
+  db_query($pdo, "DELETE FROM product WHERE id = ?", [(int) $_POST['delete']]);
   flash('success', $textbotlang['panel']['productDeleted']);
   header('Location: product.php');
   exit;
@@ -302,11 +302,13 @@ include __DIR__ . '/inc/layout_head.php';
                     onclick="openEditModal(<?= htmlspecialchars(json_encode($p + ['position' => $i - 1]), ENT_QUOTES) ?>)">
                     <?= icon('edit', 13) ?>
                   </button>
-                  <a href="product.php?delete=<?= (int) $p['id'] ?>&_csrf=<?= csrf_token() ?>"
+                  <form method="post" action="product.php" style="display:contents">
+                    <?php panel_action_fields(['delete' => (int) $p['id']]); ?>
+                    <button type="submit"
                     class="btn btn-no btn-sm btn-icon" title="<?= htmlspecialchars($textbotlang['panel']['productDeleteBtn']) ?>"
                     data-confirm="<?= htmlspecialchars(sprintf($textbotlang['panel']['productConfirmDeleteProduct'], $p['name_product'])) ?>">
-                    <?= icon('trash', 13) ?>
-                  </a>
+                    <?= icon('trash', 13) ?></button>
+                  </form>
                 </div>
               </td>
             </tr>

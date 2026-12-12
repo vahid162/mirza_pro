@@ -127,7 +127,7 @@ function pinmessage($from_id,$message_id){
     return str_replace($persian_numbers, $english_numbers, $string);
 }
 #-----------------------------#
-$update = json_decode(file_get_contents("php://input"), true);
+$update = $webhookUpdate ?? json_decode(file_get_contents("php://input"), true);
 $from_id = $update['message']['from']['id'] ?? $update['callback_query']['from']['id'] ?? $update["inline_query"]['from']['id'] ?? 0;
 $Chat_type = $update["message"]["chat"]["type"] ?? $update['callback_query']['message']['chat']['type'] ?? '';
 $text = $update["message"]["text"]  ?? '';

@@ -23,13 +23,44 @@ if (!function_exists('getallheaders')) {
     }
 }
 
+// Administrative API responses can include nested settings and reseller records.
+function apiPublicFields($data)
+{
+    if (!is_array($data)) {
+        return $data;
+    }
+    foreach ($data as $key => $value) {
+        if (preg_match('/^(?:(?:.*_)?(?:token|secret|password)|api_?key|datelogin|password_panel|secret_code|authorization|cookie)$/iD', (string) $key)) {
+            unset($data[$key]);
+        } elseif (is_array($value)) {
+            $data[$key] = apiPublicFields($value);
+        }
+    }
+    return $data;
+}
+
+// The client keeps a session for six hours. Store its digest in the existing user.token column.
+function miniSessionIssue(): string
+{
+    return bin2hex(pack('N', time()) . random_bytes(20));
+}
+
+function miniSessionDigest(string $token, int $now): ?string
+{
+    if (!preg_match('/^[0-9a-f]{48}$/D', $token)) {
+        return null;
+    }
+    $age = $now - hexdec(substr($token, 0, 8));
+    return $age >= 0 && $age < 21600 ? hash('sha256', $token) : null;
+}
+
 function sendJsonResponse($status, $message, $data = [], $httpCode = 200)
 {
     http_response_code($httpCode);
     echo json_encode([
         'status' => $status,
         'msg' => $message,
-        'obj' => $data
+        'obj' => apiPublicFields($data)
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -106,22 +137,8 @@ function requireApiToken($headers)
 
 function hasAdminSession()
 {
-    if (session_status() === PHP_SESSION_NONE) {
-        session_start();
-    }
-
-    if (empty($_SESSION['admin_user'])) {
-        return false;
-    }
-
-    try {
-        $admin = select("admin", "*", "username", $_SESSION['admin_user'], "select");
-    } catch (Exception $e) {
-        error_log("Admin session check failed: " . $e->getMessage());
-        return false;
-    }
-
-    return is_array($admin) && isset($admin['id_admin']) && $admin['rule'] === 'administrator';
+    require_once __DIR__ . '/../panel/inc/auth.php';
+    return panel_session_authenticated();
 }
 
 function requireApiTokenOrAdminSession($headers)
@@ -169,15 +186,18 @@ function logApiRequest($headers, $data, $action)
         $stmt = $pdo->prepare(
             "INSERT IGNORE INTO logs_api (header, data, time, ip, actions) VALUES (?, ?, ?, ?, ?)"
         );
+        // Never persist raw request headers, arbitrary body fields, or nested credentials.
+        $method = $_SERVER['REQUEST_METHOD'] ?? '';
+        $action = is_string($action) && preg_match('/^[a-z][a-z0-9_]{0,40}$/iD', $action) ? $action : 'unknown';
         $stmt->execute([
-            json_encode(array_diff_key(array_change_key_case((array) $headers), array_flip(['token', 'authorization', 'cookie']))),
-            json_encode(is_array($data) ? array_diff_key($data, array_flip(['password_panel', 'secret_code', 'token', 'api_token', 'password'])) : $data),
+            json_encode(['method' => in_array($method, ['POST', 'GET'], true) ? $method : 'other']),
+            json_encode(['field_count' => is_array($data) ? count($data) : 0]),
             date('Y/m/d H:i:s'),
             $_SERVER['REMOTE_ADDR'] ?? 'unknown',
             $action
         ]);
     } catch (Exception $e) {
-        error_log("API logging error: " . $e->getMessage());
+        error_log('API logging error');
     }
 }
 

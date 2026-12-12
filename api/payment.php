@@ -53,7 +53,7 @@ function pay_payments(array $data, string $method): void
             ]
         ]);
     } catch (Exception $e) {
-        error_log("Database error in payments: " . $e->getMessage());
+        error_log("Database error in payments: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }

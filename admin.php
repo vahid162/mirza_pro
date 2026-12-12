@@ -2450,7 +2450,7 @@ elseif ($datain == "systemsms") {
         sendmessage($from_id, $textbotlang['Admin']['SettingPayment']['saveCard'], $CartManage, 'HTML');
         step('home', $from_id);
     } catch (\PDOException $e) {
-        error_log('Failed to save card number: ' . $e->getMessage());
+        error_log('Failed to save card number: ' . $e->getCode());
         if (stripos($e->getMessage(), 'Incorrect string value') !== false) {
             error_log('card_number insert failed due to charset mismatch. Please verify the table collation.');
         }
@@ -5071,7 +5071,7 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     sendMessageService($marzban_list_get, $DataUserOut['configs'], $output_config_link, $DataUserOut['username'], $Shoppinginfo, $textcreatuser, $randomString, $user['Processing_value'], wireguard: $DataUserOut['wireguard'] ?? []);
     $doneResult = sendmessage($from_id, $textbotlang['Admin']['addorder']['stepFive'], $keyboardadmin, 'HTML');
     if (!is_array($doneResult) || empty($doneResult['ok'])) {
-        error_log('admin add-order: confirmation to admin ' . $from_id . ' was not delivered: ' . json_encode($doneResult));
+        error_log('admin add-order confirmation failed ' . (int) ($doneResult['error_code'] ?? 0));
     }
     if (strlen($setting['Channel_Report']) > 0) {
         $orderOwnerName = !empty($owner['username']) && $owner['username'] != 'none' ? '@' . htmlspecialchars($owner['username']) : '';
@@ -5423,7 +5423,7 @@ if ($datain == "settimecornremove" && $adminrulecheck['rule'] == "administrator"
     Editmessagetext($from_id, $message_id, $optimizebot, null);
     $time = time();
     $logss = "optimize_{$countunpiadorder}_{$countdisableorder}_{$countremoveadminorder}_{$countdisableordtester}_{$countremoveuserorder}_{$countexpiredorder}_{$countexpiredpayment}_{$countapilogs}_$time";
-    @file_put_contents(__DIR__ . '/storage/log.txt', "\n" . $logss, @filesize(__DIR__ . '/storage/log.txt') > 5 * 1024 * 1024 ? 0 : FILE_APPEND);
+    @file_put_contents(__DIR__ . '/storage/log.txt', "\n" . $logss, FILE_APPEND | LOCK_EX);
 } elseif ($datain == "setlowbalancealert" && $adminrulecheck['rule'] == "administrator") {
     sendmessage($from_id, sprintf($textbotlang['Admin']['cronjob']['askLowBalanceAlert'], number_format(intval($setting['balance_value_alert']))), $backadmin, 'HTML');
     step("getlowbalancealert", $from_id);
@@ -8132,8 +8132,6 @@ if (isset($update["inline_query"])) {
     $new_code = str_replace('BotTokenNew', $userdate['token'], $contentconfig);
     file_put_contents($dirsource . "/config.php", $new_code);
     $agent_secret = bin2hex(random_bytes(24));
-    setAgentWebhook($userdate['token'], $userdate['id_user'], $userdate['username'], $agent_secret);
-    file_get_contents(sprintf($textbotlang['Admin']['agentbot']['activatedUrlAlt'], $userdate['token'], $userdate['id_user']));
     $datasetting = json_encode(array(
         "minpricetime" => 4000,
         "pricetime" => 4000,
@@ -8156,6 +8154,12 @@ if (isset($update["inline_query"])) {
     $stmt->bindParam(':hide_panel', $value, PDO::PARAM_STR);
     $stmt->bindParam(':webhook_secret', $agent_secret, PDO::PARAM_STR);
     $stmt->execute();
+    // Persist the key before Telegram can deliver updates. Re-registration is safe after a timeout.
+    if (!setAgentWebhook($userdate['token'], $userdate['id_user'], $userdate['username'], $agent_secret)) {
+        sendmessage($from_id, $textbotlang['Admin']['agentbot']['webhookFailed'], $keyboardadmin, 'HTML');
+        return;
+    }
+    @file_get_contents(sprintf($textbotlang['Admin']['agentbot']['activatedUrlAlt'], $userdate['token'], $userdate['id_user']));
     $texbot = sprintf($textbotlang['Admin']['agentbot']['created'], $userdate['username'], $userdate['token']);
     sendmessage($from_id, $texbot, $keyboardadmin, 'HTML');
 } elseif (preg_match('/removebotsell_(\w+)/', $datain, $datagetr)) {
@@ -9155,22 +9159,20 @@ if ($datain == "settimecornday" && $adminrulecheck['rule'] == "administrator") {
 } elseif ($text == $textbotlang['keyboard']['deleteAllHiddenPanels'] && $adminrulecheck['rule'] == "administrator") {
     update("product", "hide_panel", "{}", "id", $user['Processing_value']);
     sendmessage($from_id, $textbotlang['Admin']['managepanel']['hiddenPanelsCleared'], null, 'HTML');
-} elseif ($text == $textbotlang['keyboard']['reWebhookAgentBots']) {
+} elseif ($text == $textbotlang['keyboard']['reWebhookAgentBots'] && $adminrulecheck['rule'] == "administrator") {
     $bots_agent = select("botsaz", "*", null, null, "fetchAll");
     if (count($bots_agent) == 0) {
         sendmessage($from_id, $textbotlang['Admin']['agentbot']['noneFound'], null, 'HTML');
         return;
     }
     sendmessage($from_id, $textbotlang['Admin']['agentbot']['webhookRunning'], null, 'HTML');
+    $failed = 0;
     foreach ($bots_agent as $bot) {
-        $agent_secret = (string) ($bot['webhook_secret'] ?? '');
-        if ($agent_secret === '') {
-            $agent_secret = bin2hex(random_bytes(24));
-            update("botsaz", "webhook_secret", $agent_secret, "bot_token", $bot['bot_token']);
+        if (!registerExistingAgentWebhook($bot)) {
+            $failed++;
         }
-        setAgentWebhook($bot['bot_token'], $bot['id_user'], $bot['username'], $agent_secret);
     }
-    sendmessage($from_id, $textbotlang['Admin']['agentbot']['webhookDone'], null, 'HTML');
+    sendmessage($from_id, $textbotlang['Admin']['agentbot'][$failed ? 'webhookFailed' : 'webhookDone'], null, 'HTML');
 } elseif (preg_match('/statuscronuser-(.*)/', $datain, $dataget)) {
     $id_user = $dataget[1];
     $user_status = select("user", "*", "id", $id_user);

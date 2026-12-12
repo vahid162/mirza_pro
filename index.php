@@ -8,22 +8,23 @@ if ($memoryCap === false || $memoryCap === '-1' || ini_parse_quantity($memoryCap
     ini_set('memory_limit', '512M');
 }
 require_once 'config.php';
-require_once 'botapi.php';
-require_once 'jdf.php';
 require_once 'function.php';
+if (!checktelegramip() || !webhookSecretMatches(config_get('setting', 'webhook_secret'))) {
+    die("Unauthorized access");
+}
+$webhookUpdate = requireTelegramWebhookUpdate();
+require_once 'botapi.php';
+if (isDuplicateUpdate($update_id)) {
+    http_response_code(200);
+    exit;
+}
+require_once 'jdf.php';
 mirzaEnsureInstallerRemoved();
 require_once 'keyboard.php';
 require_once 'vendor/autoload.php';
 require_once 'panels.php';
 $textbotlang = languagechange();
 $text = restoreCustomEmojiLabel($text);
-#-----------telegram_ip_ranges------------#
-if (!checktelegramip())
-    die("Unauthorized access");
-#-----------end telegram_ip_ranges------------#
-$webhookSecret = ensureWebhookSecret();
-if (!$webhookSecret['created'] && $webhookSecret['secret'] !== '' && !webhookSecretMatches($webhookSecret['secret']))
-    die("Unauthorized access");
 if ($is_bot)
     return;
 $admin_ids = select("admin", "id_admin", null, null, "FETCH_COLUMN");
@@ -6431,7 +6432,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
                     ]);
                     $requestAgentInserted = true;
                 } catch (PDOException $retryException) {
-                    error_log('Retry after charset conversion failed: ' . $retryException->getMessage());
+                    error_log('Retry after charset conversion failed: ' . $retryException->getCode());
                 }
             }
 
@@ -6514,7 +6515,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sleep(2);
     }
     if (!is_array($diceResponse) || empty($diceResponse['ok']) || !isset($diceResponse['result']['dice']['value'])) {
-        $errorContext = is_array($diceResponse) ? json_encode($diceResponse) : (is_string($diceResponse) ? $diceResponse : 'empty response');
+        $errorContext = (int) ($diceResponse['error_code'] ?? 0);
         error_log('Failed to receive dice value for wheel_luck: ' . $errorContext);
         sendmessage($from_id, $textbotlang['users']['wheelLuck']['error'] ?? $textbotlang['users']['wheelLuck']['resultError'], null, 'HTML');
         return;

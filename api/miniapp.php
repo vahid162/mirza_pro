@@ -9,6 +9,7 @@ require_once __DIR__ . '/../jdf.php';
 require_once __DIR__ . '/../keyboard.php';
 
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
 date_default_timezone_set('Asia/Tehran');
 ini_set('default_charset', 'UTF-8');
 ini_set('error_log', 'error_log');
@@ -46,8 +47,8 @@ if (!is_array($data)) {
 $data = sanitize_recursive($data);
 
 $authorization = (string) (headerValue($headers, 'Authorization') ?? '');
-$tokencheck = preg_match('/^\s*Bearer\s+(\S+)\s*$/i', $authorization, $bearerMatch) ? $bearerMatch[1] : '';
-if ($tokencheck === '') {
+$tokencheck = preg_match('/^\s*Bearer\s+(\S+)\s*$/i', $authorization, $bearerMatch) ? miniSessionDigest($bearerMatch[1], time()) : null;
+if ($tokencheck === null) {
     http_response_code(403);
     echo json_encode([
         'status' => false,
@@ -976,7 +977,7 @@ function mini_purchase(array $data, string $method): void
             $stmt = $pdo->prepare("DELETE FROM invoice WHERE id_invoice = :id_invoice");
             $stmt->execute([':id_invoice' => $randomString]);
         } catch (Exception $e) {
-            error_log("Failed to roll back invoice {$randomString}: " . $e->getMessage());
+            error_log('Mini App invoice rollback failed');
         }
 
         if (!$charged) {
@@ -988,7 +989,7 @@ function mini_purchase(array $data, string $method): void
             $stmt->execute([':price' => $price_product, ':id' => $user_info['id']]);
             $charged = false;
         } catch (Exception $e) {
-            error_log("Failed to refund user {$user_info['id']}: " . $e->getMessage());
+            error_log('Mini App refund failed');
         }
     };
 
@@ -1043,7 +1044,7 @@ function mini_purchase(array $data, string $method): void
             return;
         }
     } catch (Throwable $e) {
-        error_log("Purchase failed for user {$user_info['id']}: " . $e->getMessage());
+        error_log('Mini App purchase failed');
         $refundOnFailure();
 
         http_response_code(500);

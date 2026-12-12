@@ -11,6 +11,14 @@ $Pathfiles = rtrim($rootPath . $Pathfile, '/\\') . '/';
 require_once 'config.php';
 require_once $Pathfiles . 'function.php';
 require_once $Pathfiles . 'config.php';
+if (!checktelegramip()) {
+    die("Unauthorized access");
+}
+$dataBase = select("botsaz", "*", "bot_token", $ApiToken, "select");
+if (!webhookSecretMatches($dataBase['webhook_secret'] ?? null)) {
+    die("Unauthorized access");
+}
+$webhookUpdate = requireTelegramWebhookUpdate();
 require_once $Pathfiles . 'jdf.php';
 require_once $Pathfiles . 'panels.php';
 require_once 'func.php';
@@ -20,14 +28,7 @@ require_once $Pathfiles . 'vendor/autoload.php';
 $ManagePanel = new ManagePanel();
 
 $text_bot_var = json_decode(file_get_contents('text.json'), true);
-if (!checktelegramip())
-    die("Unauthorized access");
-
 $textbotlang = languagechange();
-$dataBase = select("botsaz", "*", "bot_token", $ApiToken, "select");
-$agentWebhookSecret = ensureAgentWebhookSecret($dataBase);
-if (!$agentWebhookSecret['created'] && $agentWebhookSecret['secret'] !== '' && !webhookSecretMatches($agentWebhookSecret['secret']))
-    die("Unauthorized access");
 if (version_compare(PHP_VERSION, MIN_PHP_VERSION, '<')) {
     if ($callback_query_id)
         telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id]);

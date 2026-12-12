@@ -1,23 +1,92 @@
 <?php
 
-function require_auth(): void
+function panel_cookie_options(): array
 {
-    if (session_status() === PHP_SESSION_NONE)
-        session_start();
+    // Both panel/ and api/keyboard need this cookie, including in subdirectory installs.
+    $base = dirname($_SERVER['SCRIPT_NAME'] ?? '/panel/index.php', 2);
+    return [
+        'path' => rtrim($base, '/') . '/',
+        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ];
+}
+
+function panel_session_configure(): void
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_only_cookies', '1');
+        session_name('MirzaPanel' . substr(hash('sha256', __DIR__), 0, 12));
+        session_set_cookie_params(['lifetime' => 0] + panel_cookie_options());
+    }
+}
+
+function panel_session_login(array $admin): void
+{
+    if (!session_regenerate_id(true)) {
+        throw new RuntimeException('Session renewal failed');
+    }
+    $_SESSION = [
+        'admin_user' => $admin['username'],
+        'admin_id' => (string) $admin['id_admin'],
+        'admin_version' => hash('sha256', $admin['password']),
+        'login_time' => time(),
+        'last_active' => time(),
+    ];
+}
+
+function panel_session_logout(): void
+{
+    $_SESSION = [];
+    setcookie(session_name(), '', ['expires' => 1] + panel_cookie_options());
+    setcookie('XSRF-TOKEN', '', ['expires' => 1] + panel_cookie_options());
+    session_destroy();
+}
+
+function panel_session_valid(array $admin, int $now): bool
+{
+    $login = $_SESSION['login_time'] ?? 0;
+    $last = $_SESSION['last_active'] ?? 0;
+    return ($admin['rule'] ?? null) === 'administrator'
+        && isset($admin['id_admin'], $admin['username'], $admin['password'])
+        && ($_SESSION['admin_user'] ?? null) === $admin['username']
+        && ($_SESSION['admin_id'] ?? null) === (string) $admin['id_admin']
+        && hash_equals(hash('sha256', $admin['password']), $_SESSION['admin_version'] ?? '')
+        && $login > 0 && $login <= $last && $last <= $now
+        && $now - $last < 1800 && $now - $login < 43200;
+}
+
+function panel_session_authenticated(): bool
+{
     global $pdo;
+    if (session_status() === PHP_SESSION_NONE) {
+        panel_session_configure();
+        if (!session_start()) {
+            return false;
+        }
+    }
     if (empty($_SESSION['admin_user'])) {
-        header('Location: login.php');
-        exit;
+        return false;
     }
     try {
-        $admin = db_fetch($pdo, "SELECT id_admin, rule FROM admin WHERE username = ?", [$_SESSION['admin_user']]);
-        if (!$admin || $admin['rule'] !== 'administrator') {
-            session_destroy();
-            header('Location: login.php');
-            exit;
+        $statement = $pdo->prepare('SELECT id_admin, username, password, rule FROM admin WHERE username = ?');
+        $statement->execute([$_SESSION['admin_user']]);
+        $admin = $statement->fetch(PDO::FETCH_ASSOC);
+        if ($admin && panel_session_valid($admin, time())) {
+            $_SESSION['last_active'] = time();
+            return true;
         }
     } catch (Exception $e) {
-        session_destroy();
+        error_log('Panel session validation failed');
+    }
+    panel_session_logout();
+    return false;
+}
+
+function require_auth(): void
+{
+    if (!panel_session_authenticated()) {
         header('Location: login.php');
         exit;
     }
@@ -33,28 +102,25 @@ function csrf_token(): string
     return $_SESSION['csrf'];
 }
 
-function csrf_check_value(string $token): bool
+function csrf_check_value(mixed $token): bool
 {
-    return hash_equals($_SESSION['csrf'] ?? '', $token);
+    $stored = $_SESSION['csrf'] ?? null;
+    return is_string($stored) && $stored !== '' && is_string($token) && hash_equals($stored, $token);
 }
 
 function csrf_check_post(): void
 {
     global $textbotlang;
-    $token = $_POST['_csrf'] ?? '';
-    if (!hash_equals($_SESSION['csrf'] ?? '', $token)) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_check_value($_POST['_csrf'] ?? null)) {
         http_response_code(403);
         die($textbotlang['panel']['configInvalidRequest']);
     }
 }
 
-function csrf_check_get(): void
+function panel_action_fields(array $fields = []): void
 {
-    global $textbotlang;
-    $token = $_GET['_csrf'] ?? '';
-    if (!hash_equals($_SESSION['csrf'] ?? '', $token)) {
-        http_response_code(403);
-        die($textbotlang['panel']['configInvalidRequest']);
+    foreach (['_csrf' => csrf_token()] + $fields as $key => $value) {
+        echo '<input type="hidden" name="' . htmlspecialchars($key) . '" value="' . htmlspecialchars((string) $value) . '">';
     }
 }
 

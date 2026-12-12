@@ -201,7 +201,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
         $curlError = curl_error($ch);
 
         if ($curlError !== '') {
-            error_log('Telegram request failed: ' . $curlError);
+            error_log('Telegram request failed: curl_errno=' . curl_errno($ch));
         }
 
         return [
@@ -214,9 +214,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
 
     $decodedResponse = json_decode($rawResponse, true);
     if (!is_array($decodedResponse)) {
-        $logSnippet = substr($rawResponse, 0, 200);
-        error_log(sprintf('Invalid response from Telegram API (HTTP %d): %s', $httpCode, $logSnippet));
-
+        error_log(sprintf('Invalid response from Telegram API (HTTP %d)', $httpCode));
         return [
             'ok' => false,
             'error_code' => $httpCode,
@@ -244,7 +242,7 @@ function telegram($method, $datas = [], $token = null, $allowEmojiFallback = tru
             return $retry;
         }
         if (!$silent) {
-            error_log(json_encode($decodedResponse));
+            error_log(sprintf('Telegram API error=%d retry_after=%d', (int) $errorCode, (int) ($decodedResponse['parameters']['retry_after'] ?? 0)));
         }
     }
 
@@ -450,12 +448,8 @@ function isDuplicateUpdate($updateId)
     return false;
 }
 // #-----------------------------#
-$update = json_decode(file_get_contents("php://input"), true);
+$update = $webhookUpdate ?? json_decode(file_get_contents("php://input"), true);
 $update_id = $update['update_id'] ?? 0;
-if (isDuplicateUpdate($update_id)) {
-    http_response_code(200);
-    exit;
-}
 $from_id = $update['message']['from']['id'] ?? $update['callback_query']['from']['id'] ?? $update["inline_query"]['from']['id'] ?? 0;
 $is_bot = $update['message']['from']['is_bot'] ?? false;
 $chat_member = $update['chat_member'] ?? null;

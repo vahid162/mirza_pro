@@ -56,7 +56,7 @@ function inv_invoices(array $data, string $method): void
             ]
         ]);
     } catch (Exception $e) {
-        error_log("Database error in invoices: " . $e->getMessage());
+        error_log("Database error in invoices: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -98,7 +98,7 @@ function inv_services(array $data, string $method): void
             ]
         ]);
     } catch (Exception $e) {
-        error_log("Database error in services: " . $e->getMessage());
+        error_log("Database error in services: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }

@@ -118,7 +118,8 @@ document.querySelectorAll('[data-confirm]').forEach(function (el) {
         var href = el.href;
         showConfirm(el.dataset.confirm || t('jsConfirmDefault'), function () {
             _lb.start();
-            window.location.href = href;
+            if (el.form) el.form.requestSubmit();
+            else window.location.href = href;
         });
     });
 });

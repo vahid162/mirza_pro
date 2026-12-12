@@ -1706,6 +1706,7 @@ n2',
                         'noneFound' => '❌ 没有机器人',
                         'webhookRunning' => '📌 正在执行 webhook ...',
                         'webhookDone' => '✅ webhook 执行成功。',
+                        'webhookFailed' => '❌ 一个或多个机器人的 Webhook 注册失败，请在代理机器人菜单中重试。',
                         'activatedUrlAlt' => 'https://api.telegram.org/bot%s/sendmessage?chat_id=%s&text=✅ 尊敬的用户，您的机器人已成功安装。',
                         'created' => '✅ 代理机器人创建成功。
 ⚙️ 机器人用户名：@%s

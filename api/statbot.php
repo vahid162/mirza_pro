@@ -26,7 +26,7 @@ try {
         'count_agent' => $count_agent
     ]);
 } catch (Exception $e) {
-    error_log("Database error in statbot: " . $e->getMessage());
+    error_log("Database error in statbot: " . $e->getCode());
     http_response_code(500);
     echo json_encode([
         'status' => false,

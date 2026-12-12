@@ -59,7 +59,8 @@ try {
         try {
             include $script;
         } catch (Throwable $e) {
-            $jobError = $e->getMessage();
+            $jobError = preg_match('/^on_hold: [0-9]+ panel scan\(s\) failed; see error_log$/D', $e->getMessage())
+                ? $e->getMessage() : get_class($e) . ' code=' . (int) $e->getCode();
             error_log('mirza cron: ' . $job['job'] . ': ' . $jobError);
         }
         $cronStatus['jobs'][$job['job']] = ['time' => $jobStart, 'error' => $jobError];
@@ -67,6 +68,8 @@ try {
 } finally {
     @mkdir(dirname($cronStatusFile), 0775, true);
     @file_put_contents($cronStatusFile, json_encode($cronStatus));
+    require_once __DIR__ . '/log_retention.php';
+    mirzaRotateLogs(dirname(__DIR__));
     mirza_cron_release_host_slot($slotFh);
     flock($lockFh, LOCK_UN);
     fclose($lockFh);

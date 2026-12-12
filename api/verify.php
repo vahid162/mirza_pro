@@ -5,6 +5,7 @@ require_once __DIR__ . '/../function.php';
 require_once __DIR__ . '/utils.php';
 
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
 date_default_timezone_set('Asia/Tehran');
 ini_set('default_charset', 'UTF-8');
 ini_set('error_log', 'error_log');
@@ -70,7 +71,7 @@ function validate_telegram_init_data($rawData, string $botToken): array
         throw new InvalidArgumentException('Telegram init data payload is empty');
     }
 
-    if (!isset($initData['hash'])) {
+    if (!is_string($initData['hash'] ?? null) || !preg_match('/^[0-9a-f]{64}$/D', $initData['hash'])) {
         throw new InvalidArgumentException('Telegram init data is missing required signature');
     }
 
@@ -105,8 +106,8 @@ function validate_telegram_init_data($rawData, string $botToken): array
         throw new RuntimeException('User verification failed');
     }
 
-    $authDate = isset($initData['auth_date']) ? (int) $initData['auth_date'] : 0;
-    if ($authDate <= 0) {
+    $authDate = filter_var($initData['auth_date'] ?? null, FILTER_VALIDATE_INT);
+    if (!$authDate || $authDate > time() + 60 || $authDate < 0) {
         throw new RuntimeException('Telegram init data is missing auth_date');
     }
     if (time() - $authDate > 86400) {
@@ -122,7 +123,7 @@ function validate_telegram_init_data($rawData, string $botToken): array
         $userData = null;
     }
 
-    if (!is_array($userData) || !isset($userData['id'])) {
+    if (!is_array($userData) || !filter_var($userData['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
         throw new RuntimeException('User data is missing or malformed in init data');
     }
 
@@ -256,9 +257,9 @@ if (!$userRecord) {
 }
 
 try {
-    $randomString = bin2hex(random_bytes(20));
+    $randomString = miniSessionIssue();
 } catch (Exception $exception) {
-    error_log('Failed to generate random token: ' . $exception->getMessage());
+    error_log('Failed to generate random token');
     respond_json(500, [
         'status' => false,
         'msg' => 'Failed to generate session token',
@@ -266,7 +267,7 @@ try {
     ]);
 }
 
-update('user', 'token', $randomString, 'id', $userId);
+update('user', 'token', hash('sha256', $randomString), 'id', $userId);
 
 respond_json(200, [
     'status' => true,

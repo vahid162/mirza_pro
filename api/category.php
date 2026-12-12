@@ -50,7 +50,7 @@ function cat_categorys(array $data, string $method): void
         ]);
 
     } catch (Exception $e) {
-        error_log("Database error in category: " . $e->getMessage());
+        error_log("Database error in category: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -74,7 +74,7 @@ function cat_category(array $data, string $method): void
             'category' => $category,
         ]);
     } catch (Exception $e) {
-        error_log("Database error in category: " . $e->getMessage());
+        error_log("Database error in category: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 500);
     }
 }
@@ -106,7 +106,7 @@ function cat_category_add(array $data, string $method): void
         sendJsonResponse(true, "Successful");
 
     } catch (Exception $e) {
-        error_log("Error in category_add: " . $e->getMessage());
+        error_log("Error in category_add: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while editing category");
     }
 }
@@ -145,7 +145,7 @@ function cat_category_edit(array $data, string $method): void
         sendJsonResponse(true, "category updated successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in category_edit: " . $e->getMessage());
+        error_log("Error in category_edit: " . $e->getCode());
         sendJsonResponse(false, "An error occurred while adding category");
     }
 }
@@ -168,7 +168,7 @@ function cat_category_delete(array $data, string $method): void
         sendJsonResponse(true, "category delete successfully", [], 200);
 
     } catch (Exception $e) {
-        error_log("Error in category delete : " . $e->getMessage());
+        error_log("Error in category delete : " . $e->getCode());
         sendJsonResponse(false, "An error occurred while delete prodcut");
     }
 }

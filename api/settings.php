@@ -32,7 +32,7 @@ function setting_keyboard_set(array $data, string $method): void
         config_set('setting', "keyboardmain", json_encode(['keyboard' => $data['keyboard']]));
         sendJsonResponse(true, "Successful", [], 200);
     } catch (Exception $e) {
-        error_log("Database error in keyboard: " . $e->getMessage());
+        error_log("Database error in keyboard: " . $e->getCode());
         sendJsonResponse(false, "Database error occurred", [], 200);
     }
 }
@@ -47,7 +47,7 @@ function setting_setting_info(array $data, string $method): void
             'setting_General' => config_all('setting')
         ]);
     } catch (Exception $e) {
-        error_log("Database error in setting: " . $e->getMessage());
+        error_log("Database error in setting: " . $e->getCode());
         sendJsonResponse(false, "Database error ", [], 500);
     }
 }
@@ -89,10 +89,10 @@ function setting_save_setting_shop(array $data, string $method): void
 
         sendJsonResponse(true, "setting updated successfully", [], 200);
     } catch (InvalidArgumentException $e) {
-        error_log("Rejected setting name: " . $e->getMessage());
+        error_log("Rejected setting name: " . $e->getCode());
         sendJsonResponse(false, "invalid setting name", [], 200);
     } catch (Exception $e) {
-        error_log("Database error in setting: " . $e->getMessage());
+        error_log("Database error in setting: " . $e->getCode());
         sendJsonResponse(false, "Database error ", [], 500);
     }
 }
