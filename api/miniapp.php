@@ -1012,9 +1012,9 @@ function mini_purchase(array $data, string $method): void
         if (is_array($dataoutput) && empty($dataoutput['outcome_unknown'])) {
             $status = $dataoutput['status'] ?? null;
             if (in_array($status, [true, 'successful'], true) && ($dataoutput['username'] ?? null) === $username_ac) {
-                $stmt = $pdo->prepare("UPDATE invoice SET Status = 'active' $where");
-                $stmt->execute($order);
-                if ($stmt->rowCount() === 1) $outcome = 'success';
+                if (activateMiniInvoice($randomString, $user_info['id'], $username_ac, $commission)) {
+                    $outcome = 'success';
+                }
             } elseif (in_array($status, [false, 'Unsuccessful'], true) && empty($dataoutput['username'])) {
                 // Only an explicit rejection permits undoing both parts of this reservation.
                 $pdo->beginTransaction();
@@ -1077,58 +1077,12 @@ function mini_purchase(array $data, string $method): void
             config_set('setting', "numbercount", $value);
         }
     }
-    $affiliatescommission = select("affiliates", "*", null, null, "select");
-    $marzbanporsant_one_buy = select("affiliates", "*", null, null, "select");
-    $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE name_product != :name_product AND id_user = :id_user");
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE name_product != :name_product AND id_user = :id_user AND Status NOT IN ('unpaid','Unsuccessful','failed','review','processing')");
     $stmt->bindParam(':id_user', $user_info['id']);
     $stmt->bindParam(':name_product', $textbotlang['common']['labels']['testServiceName']);
     $stmt->execute();
     $countinvoice = (int) $stmt->fetchColumn();
-    if ($affiliatescommission['status_commission'] == "oncommission" && ($user_info['affiliates'] != null && intval($user_info['affiliates']) != 0)) {
-        if ($marzbanporsant_one_buy['porsant_one_buy'] == "on_buy_porsant") {
-            if ($countinvoice <= 1) {
-                $result = ($product['price_product'] * $setting['affiliatespercentage']) / 100;
-                if (intval($setting['scorestatus']) == 1) {
-                    sendmessage($user_info['affiliates'], $textbotlang['users']['affiliates']['pointsEarned2'], null, 'html');
-                    $pdo->prepare("UPDATE user SET score = score + 2 WHERE id = ?")->execute([$user_info['affiliates']]);
-                }
-                addBalance($user_info['affiliates'], $result);
-                $result = number_format($result);
-                $dateacc = date('Y/m/d H:i:s');
-                $textadd = sprintf($textbotlang['users']['affiliates']['commissionPaidMiniapp'], $result);
-                $textreportport = sprintf($textbotlang['Admin']['reportgroup']['commissionPaidMiniapp'], $result, $user_info['affiliates'], $user_info['id'], $dateacc);
-                if (strlen($setting['Channel_Report']) > 0) {
-                    telegram('sendmessage', [
-                        'chat_id' => $setting['Channel_Report'],
-                        'message_thread_id' => $porsantreport,
-                        'text' => $textreportport,
-                        'parse_mode' => "HTML"
-                    ]);
-                }
-                sendmessage($user_info['affiliates'], $textadd, null, 'HTML');
-            }
-        } else {
-            $result = ($product['price_product'] * $setting['affiliatespercentage']) / 100;
-            if (intval($setting['scorestatus']) == 1) {
-                sendmessage($user_info['affiliates'], $textbotlang['users']['affiliates']['pointsEarned2b'], null, 'html');
-                $pdo->prepare("UPDATE user SET score = score + 2 WHERE id = ?")->execute([$user_info['affiliates']]);
-            }
-            addBalance($user_info['affiliates'], $result);
-            $result = number_format($result);
-            $dateacc = date('Y/m/d H:i:s');
-            $textadd = sprintf($textbotlang['users']['affiliates']['commissionPaidMiniapp2'], $result);
-            $textreportport = sprintf($textbotlang['Admin']['reportgroup']['commissionPaidMiniapp2'], $result, $user_info['affiliates'], $user_info['id'], $dateacc);
-            if (strlen($setting['Channel_Report']) > 0) {
-                telegram('sendmessage', [
-                    'chat_id' => $setting['Channel_Report'],
-                    'message_thread_id' => $porsantreport,
-                    'text' => $textreportport,
-                    'parse_mode' => "HTML"
-                ]);
-            }
-            sendmessage($user_info['affiliates'], $textadd, null, 'HTML');
-        }
-    }
+    mirzaNotifyReferral($commission, $setting, $porsantreport ?? null);
     if (intval($setting['scorestatus']) == 1) {
         sendmessage($user_info['id'], $textbotlang['users']['affiliates']['pointsEarned1'], null, 'html');
         $scorenew = $user_info['score'] + 1;

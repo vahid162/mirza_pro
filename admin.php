@@ -7388,8 +7388,12 @@ elseif ($text == $textbotlang['keyboard']['hidePanelForUser'] && $adminrulecheck
     Editmessagetext($from_id, $message_id, $question, $affiliateFlowKeyboard);
     step($affiliateStep, $from_id);
 } elseif (in_array($user['step'], ["setpercentage", "getdiscont", "setbanner"])) {
-    if ($user['step'] == "setbanner" ? !$photo : !ctype_digit($text)) {
-        editFlowMessage($textbotlang['Admin']['affiliates'][$user['step'] == "setbanner" ? 'invalidBanner' : 'invalidNumber'], $affiliateFlowKeyboard);
+    if ($user['step'] == "setbanner" ? !$photo : !is_string($text) || !ctype_digit($text)
+        || ($user['step'] === 'setpercentage' && (float) $text > 100)) {
+        $message = $user['step'] === 'setpercentage'
+            ? $textbotlang['Admin']['affiliates']['askPercent'] . ' (0–100)'
+            : $textbotlang['Admin']['affiliates'][$user['step'] == "setbanner" ? 'invalidBanner' : 'invalidNumber'];
+        editFlowMessage($message, $affiliateFlowKeyboard);
         return;
     }
     if ($user['step'] == "setpercentage") {

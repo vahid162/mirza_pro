@@ -14,6 +14,7 @@ return [
     'giftcodeconsumed',
     'discountsell',
     'affiliates',
+    'referral_commissions',
     'cancel_service',
     'service_other',
     'card_number',

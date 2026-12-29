@@ -2,6 +2,7 @@
 ini_set('error_log', 'error_log');
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/panels/bootstrap.php';
+require_once __DIR__ . '/db/automatic_removal.php';
 
 class ManagePanel
 {
@@ -229,12 +230,19 @@ class ManagePanel
     }
     function extend($Method_extend, $new_limit, $time_day, $username, $code_product, $name_panel)
     {
+        global $pdo;
+        $args = func_get_args();
+        return mirzaServiceMutation($pdo, $username, fn() => $this->applyExtension(...$args),
+            ['status' => false, 'msg' => 'Service busy']);
+    }
+    private function applyExtension($Method_extend, $new_limit, $time_day, $username, $code_product, $name_panel)
+    {
         $panel = select("marzban_panel", "*", "code_panel", $name_panel, "select");
         $product = select("product", "*", "code_product", $code_product, "select");
         $invoice = select("invoice", "*", "username", $username, "select");
         if ($code_product == "custom_volume")
             $product = true;
-        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review', 'removeTime', 'removevolume'], true)
             || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false || $product == false) {
             return array(
                 'status' => false,
@@ -321,9 +329,16 @@ class ManagePanel
     }
     function extra_volume($username_account, $code_panel, $limit_volume_new)
     {
+        global $pdo;
+        $args = func_get_args();
+        return mirzaServiceMutation($pdo, $username_account, fn() => $this->applyExtraVolume(...$args),
+            ['status' => false, 'msg' => 'Service busy']);
+    }
+    private function applyExtraVolume($username_account, $code_panel, $limit_volume_new)
+    {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review', 'removeTime', 'removevolume'], true)
             || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,
@@ -354,9 +369,16 @@ class ManagePanel
     }
     function extra_time($username_account, $code_panel, $limit_time_new)
     {
+        global $pdo;
+        $args = func_get_args();
+        return mirzaServiceMutation($pdo, $username_account, fn() => $this->applyExtraTime(...$args),
+            ['status' => false, 'msg' => 'Service busy']);
+    }
+    private function applyExtraTime($username_account, $code_panel, $limit_time_new)
+    {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review', 'removeTime', 'removevolume'], true)
             || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,

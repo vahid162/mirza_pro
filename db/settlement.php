@@ -329,12 +329,13 @@ function mirzaBeginDelivery($orderId): ?array
     });
 }
 
-function mirzaFinishDelivery(array $ctx, string $outcome): bool
+function mirzaFinishDelivery(array $ctx, string $outcome, ?array &$commission = null): bool
 {
+    $commission = null;
     if (!in_array($outcome, ['success', 'failed', 'review'], true)) {
         throw new LogicException('Invalid delivery outcome');
     }
-    return mirzaSettlementTransaction(static function () use ($ctx, $outcome) {
+    return mirzaSettlementTransaction(static function () use ($ctx, $outcome, &$commission) {
         $payment = mirzaPaymentLocked($ctx['payment']['id_order']);
         if (!$payment || $payment['payment_Status'] !== 'fulfilling') {
             return false;
@@ -360,6 +361,9 @@ function mirzaFinishDelivery(array $ctx, string $outcome): bool
         };
         mirzaTargetTransition($ctx, 'processing', $next);
         if ($outcome === 'success') {
+            if ($target['type'] === 'buy') {
+                $commission = mirzaSettleReferral($target['invoice'], 'gateway');
+            }
             $reward = mirzaPaymentCashback($payment);
             if ($reward > 0) addBalance($payment['id_user'], $reward);
         } elseif ($outcome === 'failed') {
@@ -389,7 +393,7 @@ function mirzaDeliveryOutcome($result, ?string $expectedUsername = null): string
 
 // A thrown transport error and an incomplete reply are not evidence of
 // failure. Keep the reservation until the panel and ledger can be reconciled.
-function mirzaDeliver(array $ctx, callable $operation): ?array
+function mirzaDeliver(array $ctx, callable $operation, ?array &$commission = null): ?array
 {
     global $textbotlang, $keyboard;
     try {
@@ -398,7 +402,7 @@ function mirzaDeliver(array $ctx, callable $operation): ?array
     } catch (Throwable $error) {
         $outcome = 'review';
     }
-    if (!mirzaFinishDelivery($ctx, $outcome)) {
+    if (!mirzaFinishDelivery($ctx, $outcome, $commission)) {
         notifyPanelReview($ctx['owner']['id']);
         return null;
     }

@@ -4117,7 +4117,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         step('home', $from_id);
         return;
     }
-    if (!finishWalletOrder('invoice',$randomString,$from_id,['status'=>true])) throw new RuntimeException('Purchase completion needs review');
+    if (!finishWalletOrder('invoice',$randomString,$from_id,['status'=>true],$commission)) throw new RuntimeException('Purchase completion needs review');
     $output_config_link = "";
     $config = "";
     $output_config_link = $marzban_list_get['sublink'] == "onsublink" ? $dataoutput['subscription_url'] : "";
@@ -4159,65 +4159,12 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             config_set('setting', "numbercount", $value);
         }
     }
-    $affiliatescommission = select("affiliates", "*", null, null, "select");
-    $marzbanporsant_one_buy = $affiliatescommission;
     $stmt = $pdo->prepare("SELECT * FROM invoice WHERE name_product != :name_product  AND id_user = :id_user AND Status NOT IN ('unpaid','Unsuccessful','failed','review','processing')");
     $stmt->bindParam(':id_user', $from_id);
     $stmt->bindParam(':name_product', $textbotlang['common']['labels']['testServiceName']);
     $stmt->execute();
     $countinvoice = $stmt->rowCount();
-    if ($affiliatescommission['status_commission'] == "oncommission" && ($user['affiliates'] != null && intval($user['affiliates']) != 0)) {
-        if ($marzbanporsant_one_buy['porsant_one_buy'] == "on_buy_porsant") {
-            if ($countinvoice == 1) {
-                $result = ($priceproduct * $setting['affiliatespercentage']) / 100;
-                $user_Balance = select("user", "*", "id", $user['affiliates'], "select");
-                $Balance_prim = $user_Balance['Balance'] + $result;
-                if (intval($setting['scorestatus']) == 1 and !in_array($user['affiliates'], $admin_ids)) {
-                    sendmessage($user['affiliates'], $textbotlang['users']['affiliates']['pointsEarned2Alt'], null, 'html');
-                    $scorenew = $user_Balance['score'] + 2;
-                    update("user", "score", $scorenew, "id", $user['affiliates']);
-                }
-                addBalance($user['affiliates'], $result);
-                $result = number_format($result);
-                $dateacc = date('Y/m/d H:i:s');
-                $textadd = sprintf($textbotlang['users']['affiliates']['commissionPaid'], $result);
-                $textreportport = sprintf($textbotlang['Admin']['reportgroup']['commissionPaid'], $result, $user['affiliates'], $from_id, $dateacc);
-                if (strlen($setting['Channel_Report']) > 0) {
-                    telegram('sendmessage', [
-                        'chat_id' => $setting['Channel_Report'],
-                        'message_thread_id' => $porsantreport,
-                        'text' => $textreportport,
-                        'parse_mode' => "HTML"
-                    ]);
-                }
-                sendmessage($user['affiliates'], $textadd, null, 'HTML');
-            }
-        } else {
-
-            $result = ($priceproduct * $setting['affiliatespercentage']) / 100;
-            $user_Balance = select("user", "*", "id", $user['affiliates'], "select");
-            $Balance_prim = $user_Balance['Balance'] + $result;
-            if (intval($setting['scorestatus']) == 1 and !in_array($user['affiliates'], $admin_ids)) {
-                sendmessage($user['affiliates'], $textbotlang['users']['affiliates']['pointsEarned2Alt'], null, 'html');
-                $scorenew = $user_Balance['score'] + 2;
-                update("user", "score", $scorenew, "id", $user['affiliates']);
-            }
-            addBalance($user['affiliates'], $result);
-            $result = number_format($result);
-            $dateacc = date('Y/m/d H:i:s');
-            $textadd = sprintf($textbotlang['users']['affiliates']['commissionPaid2'], $result);
-            $textreportport = sprintf($textbotlang['Admin']['reportgroup']['commissionPaid2'], $result, $user['affiliates'], $from_id, $dateacc);
-            if (strlen($setting['Channel_Report']) > 0) {
-                telegram('sendmessage', [
-                    'chat_id' => $setting['Channel_Report'],
-                    'message_thread_id' => $porsantreport,
-                    'text' => $textreportport,
-                    'parse_mode' => "HTML"
-                ]);
-            }
-            sendmessage($user['affiliates'], $textadd, null, 'HTML');
-        }
-    }
+    mirzaNotifyReferral($commission, $setting, $porsantreport ?? null);
     if (intval($setting['scorestatus']) == 1 and !in_array($from_id, $admin_ids)) {
         sendmessage($from_id, $textbotlang['users']['affiliates']['pointsEarned1Alt'], null, 'html');
         $scorenew = $user['score'] + 1;

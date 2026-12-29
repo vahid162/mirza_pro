@@ -1,209 +1,98 @@
 <?php
+if (PHP_SAPI !== 'cli') return;
 chdir(__DIR__);
 require_once '../config.php';
 require_once '../function.php';
-$textbotlang = languagechange();
 require_once '../botapi.php';
+require_once __DIR__ . '/backup.php';
 
-function backupCollectFiles($source, $localName, &$map)
+function backupCollectFiles(string $source, string $localName, array &$map): void
 {
+    if (is_link($source)) throw new BackupFailure('Archive source is a link', 32);
     if (is_file($source)) {
         $map[$localName] = $source;
         return;
     }
-    if (!is_dir($source)) {
-        return;
-    }
-    foreach (scandir($source) ?: [] as $item) {
-        if ($item === '.' || $item === '..') {
-            continue;
-        }
-        backupCollectFiles($source . '/' . $item, $localName . '/' . $item, $map);
+    $entries = is_dir($source) ? @scandir($source) : false;
+    if (!$entries) throw new BackupFailure('Cannot read archive source', 33);
+    foreach ($entries as $item) {
+        if ($item !== '.' && $item !== '..') backupCollectFiles("$source/$item", "$localName/$item", $map);
     }
 }
 
-function backupCreateArchive(array $sources, $archiveBasePath)
+function backupCreateArchive(array $sources, string $archiveBasePath): ?string
 {
     $map = [];
     foreach ($sources as $source) {
-        if (file_exists($source)) {
-            backupCollectFiles($source, basename($source), $map);
-        }
+        if (file_exists($source)) backupCollectFiles($source, basename($source), $map);
     }
-    if (!$map) {
-        return null;
-    }
+    if (!$map) return null;
 
     if (class_exists('ZipArchive')) {
-        $zipPath = $archiveBasePath . '.zip';
-        @unlink($zipPath);
+        $path = $archiveBasePath . '.zip';
         $zip = new ZipArchive();
-        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true) {
-            foreach ($map as $localName => $filePath) {
-                $zip->addFile($filePath, $localName);
-            }
-            $zip->close();
-            if (is_file($zipPath) && filesize($zipPath) > 0) {
-                return $zipPath;
-            }
-            @unlink($zipPath);
+        if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            throw new BackupFailure('Cannot open archive', 34);
         }
+        foreach ($map as $name => $source) {
+            if (!$zip->addFile($source, $name)) throw new BackupFailure('Incomplete archive', 35);
+        }
+        if (!$zip->close() || $zip->open($path, ZipArchive::CHECKCONS) !== true || $zip->numFiles !== count($map)) {
+            throw new BackupFailure('Archive verification failed', 36);
+        }
+        $zip->close();
+        return $path;
     }
-
-    if (isShellExecAvailable()) {
-        $zipPath = $archiveBasePath . '.zip';
-        @unlink($zipPath);
-        $arguments = '';
-        foreach ($sources as $source) {
-            if (file_exists($source)) {
-                $arguments .= ' ' . escapeshellarg($source);
-            }
-        }
-        runShellCommand('zip -r ' . escapeshellarg($zipPath) . $arguments . ' 2>&1');
-        if (is_file($zipPath) && filesize($zipPath) > 0) {
-            return $zipPath;
-        }
-        @unlink($zipPath);
-    }
-
-    if (class_exists('PharData')) {
-        $tarPath = $archiveBasePath . '.tar';
-        $gzPath = $tarPath . '.gz';
-        @unlink($tarPath);
-        @unlink($gzPath);
-        try {
-            $phar = new PharData($tarPath);
-            $phar->buildFromIterator(new ArrayIterator($map));
-            $phar->compress(Phar::GZ);
-            unset($phar);
-            @unlink($tarPath);
-            if (is_file($gzPath) && filesize($gzPath) > 0) {
-                return $gzPath;
-            }
-        } catch (Exception $e) {
-            error_log('PharData backup failed: ' . $e->getMessage());
-            @unlink($tarPath);
-            @unlink($gzPath);
-        }
-    }
-
-    return null;
+    if (!class_exists('PharData')) throw new BackupFailure('No archive provider', 37);
+    $path = $archiveBasePath . '.tar';
+    $tar = new PharData($path);
+    $tar->buildFromIterator(new ArrayIterator($map));
+    $tar->compress(Phar::GZ);
+    unset($tar);
+    if (!unlink($path)) throw new BackupFailure('Cannot clear archive', 38);
+    return $path . '.gz';
 }
 
-function backupDumpDatabaseWithPdo(PDO $pdo, $targetFile)
-{
-    $handle = @fopen($targetFile, 'w');
-    if (!$handle) {
-        error_log('Unable to open backup file for writing: ' . $targetFile);
-        return false;
-    }
-
-    try {
-        fwrite($handle, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n\n");
-        $tables = $pdo->query('SHOW FULL TABLES')->fetchAll(PDO::FETCH_NUM);
-        foreach ($tables as $table) {
-            $name = '`' . str_replace('`', '``', $table[0]) . '`';
-            $isView = isset($table[1]) && strtoupper($table[1]) === 'VIEW';
-            $create = $pdo->query('SHOW CREATE TABLE ' . $name)->fetch(PDO::FETCH_NUM);
-            fwrite($handle, 'DROP ' . ($isView ? 'VIEW' : 'TABLE') . ' IF EXISTS ' . $name . ";\n" . $create[1] . ";\n\n");
-            if ($isView) {
-                continue;
-            }
-
-            $offset = 0;
-            $chunkSize = 500;
-            do {
-                $rows = $pdo->query('SELECT * FROM ' . $name . ' LIMIT ' . $chunkSize . ' OFFSET ' . $offset)->fetchAll(PDO::FETCH_ASSOC);
-                if (!$rows) {
-                    break;
-                }
-                $columns = [];
-                foreach (array_keys($rows[0]) as $column) {
-                    $columns[] = '`' . str_replace('`', '``', $column) . '`';
-                }
-                $values = [];
-                foreach ($rows as $row) {
-                    $cells = [];
-                    foreach ($row as $cell) {
-                        $cells[] = $cell === null ? 'NULL' : $pdo->quote((string) $cell);
-                    }
-                    $values[] = '(' . implode(',', $cells) . ')';
-                }
-                fwrite($handle, 'INSERT INTO ' . $name . ' (' . implode(',', $columns) . ") VALUES\n" . implode(",\n", $values) . ";\n");
-                $offset += $chunkSize;
-            } while (count($rows) === $chunkSize);
-            fwrite($handle, "\n");
-        }
-        fwrite($handle, "SET FOREIGN_KEY_CHECKS=1;\n");
-    } catch (Exception $e) {
-        error_log('PDO database backup failed: ' . $e->getMessage());
-        fclose($handle);
-        @unlink($targetFile);
-        return false;
-    }
-
-    fclose($handle);
-
-    return is_file($targetFile) && filesize($targetFile) > 0;
-}
-
-$reportbackup = config_get('topic', "backupfile");
-$destination = getcwd();
 $setting = config_all('setting');
-$canSendReport = !isTelegramChatIdEmpty($setting['Channel_Report'] ?? '');
-if (!$canSendReport) {
-    return;
-}
-$sourcefir = dirname($destination);
-$botlist = select("botsaz", "*", null, null, "fetchAll");
-if ($botlist) {
-    foreach ($botlist as $bot) {
-        $botFolder = $sourcefir . '/vpnbot/' . $bot['id_user'] . $bot['username'];
+if (isTelegramChatIdEmpty($setting['Channel_Report'] ?? '')) return;
+$textbotlang = languagechange();
+$backupTarget = [
+    'chat_id' => $setting['Channel_Report'],
+    'message_thread_id' => config_get('topic', 'backupfile'),
+];
+try {
+    $backupDir = backupPrivateDirectory();
+    $sent = backupSendDatabase($pdo, $backupDir, $backupTarget + [
+        'caption' => $textbotlang['Admin']['report']['backupCaption'],
+    ], 'telegram');
+    if (!$sent) return;
+
+    // A failed reseller archive must never prevent the main database backup.
+    foreach (select('botsaz', '*', null, null, 'fetchAll') ?: [] as $bot) {
+        $botFolder = dirname(__DIR__) . '/vpnbot/' . $bot['id_user'] . $bot['username'];
+        if (!is_dir($botFolder)) continue;
+        if (!preg_match('/^[0-9]+[a-zA-Z0-9_]+$/D', $bot['id_user'] . $bot['username'])
+            || realpath($botFolder) !== $botFolder) throw new BackupFailure('Invalid archive directory', 39);
+        $base = $backupDir . '/file';
+        foreach (['.zip', '.tar', '.tar.gz'] as $suffix) {
+            if (is_file($base . $suffix) && !@unlink($base . $suffix)) throw new BackupFailure('Stale archive', 40);
+        }
         $archive = backupCreateArchive([
             $botFolder . '/data',
             $botFolder . '/product.json',
             $botFolder . '/product_name.json',
-        ], $destination . '/file');
-        if ($archive === null) {
-            continue;
-        }
-        telegram('sendDocument', [
-            'chat_id' => $setting['Channel_Report'],
-            'message_thread_id' => $reportbackup,
-            'document' => new CURLFile($archive),
+        ], $base);
+        if ($archive === null) continue;
+        backupSendDocument($archive, basename($archive), $backupTarget + [
             'caption' => "@{$bot['username']} | {$bot['id_user']}",
-        ]);
-        unlink($archive);
+        ], 'telegram');
+        if (!unlink($archive)) throw new BackupFailure('Cannot clear sent archive', 41);
     }
-}
-
-$backup_file_name = 'backup_' . date("Y-m-d") . '.sql';
-// Use the very same database connection as this cron run. An external
-// mysqldump without the configured port could contact a different server.
-$isDumped = false;
-if (!$pdo->inTransaction()) {
-    $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $pdo->beginTransaction();
+} catch (Throwable $failure) {
+    // Preserve the existing generic alert, but also fail the dispatcher job.
     try {
-        $isDumped = backupDumpDatabaseWithPdo($pdo, $backup_file_name);
+        telegram('sendmessage', $backupTarget + ['text' => $textbotlang['keyboard']['backupError']], null, false);
     } finally {
-        $pdo->rollBack(); // read-only snapshot
+        throw $failure;
     }
 }
-
-if (!$isDumped) {
-    telegram('sendmessage', [
-        'chat_id' => $setting['Channel_Report'],
-        'message_thread_id' => $reportbackup,
-        'text' => $textbotlang['keyboard']['backupError'],
-    ]);
-    return;
-}
-
-telegram('sendDocument', [
-    'chat_id' => $setting['Channel_Report'],
-    'message_thread_id' => $reportbackup,
-    'document' => new CURLFile($backup_file_name),
-    'caption' => $textbotlang['Admin']['report']['backupCaption'],
-]);
-unlink($backup_file_name);

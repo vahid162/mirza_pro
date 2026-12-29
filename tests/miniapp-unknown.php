@@ -1,6 +1,7 @@
 <?php
 // Exercise the real purchase handler with local tables. No config, Telegram or panel access.
-namespace MiniPurchaseTest;
+namespace { require_once dirname(__DIR__) . '/db/checkouts.php'; function clearSelectCache(...$args) {} }
+namespace MiniPurchaseTest {
 use PDO, RuntimeException;
 if (PHP_SAPI !== 'cli') exit(1);
 set_error_handler(static function ($level, $message, $file, $line) {
@@ -99,3 +100,4 @@ foreach ($cases as $case) {
     }
 }
 echo 'Mini App purchase cases passed: ' . count($cases) . PHP_EOL;
+}

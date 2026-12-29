@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/commissions.php';
+
 // Everything inside this transaction is local SQL. Panel and Telegram requests happen after commit.
 function checkoutTransaction(callable $work)
 {
@@ -153,9 +155,28 @@ function reserveRenewal(array $user, $username, array $product, array $old, $pri
     });
 }
 
-function finishWalletOrder(string $kind, $id, $owner, array $outcome): bool
+function activateMiniInvoice($id, $owner, $username, ?array &$commission = null): bool
 {
-    return checkoutTransaction(function ($pdo) use ($kind,$id,$owner,$outcome) {
+    $commission = null;
+    return checkoutTransaction(function ($pdo) use ($id, $owner, $username, &$commission) {
+        $s = $pdo->prepare("UPDATE invoice SET Status = 'active'
+            WHERE id_invoice = ? AND id_user = ? AND username = ? AND Status = 'review'");
+        $s->execute([$id, $owner, $username]);
+        if ($s->rowCount() !== 1) return false;
+        $lock = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+        $s = $pdo->prepare('SELECT * FROM invoice WHERE id_invoice = ? AND id_user = ?' . $lock);
+        $s->execute([$id, $owner]);
+        $invoice = $s->fetch(PDO::FETCH_ASSOC);
+        if (!$invoice || $invoice['username'] !== $username) return false;
+        $commission = mirzaSettleReferral($invoice, 'miniapp');
+        return true;
+    });
+}
+
+function finishWalletOrder(string $kind, $id, $owner, array $outcome, ?array &$commission = null): bool
+{
+    $commission = null;
+    return checkoutTransaction(function ($pdo) use ($kind,$id,$owner,$outcome,&$commission) {
         $invoice = $kind==='invoice';
         [$key,$price] = $invoice ? ['id_invoice','price_product'] : ['id','price'];
         if (!in_array($kind,['invoice','service_other'],true)) return false;
@@ -178,6 +199,9 @@ function finishWalletOrder(string $kind, $id, $owner, array $outcome): bool
         $s = $pdo->prepare("UPDATE $kind SET status=? WHERE $key=? AND id_user=? AND status='processing'");
         $s->execute([$state,$id,$owner]);
         if ($s->rowCount()!==1) return false;
+        if ($invoice && $state === 'active') {
+            $commission = mirzaSettleReferral($rows[0], 'wallet');
+        }
         if (!$ok && $state!=='review' && !releaseOrderDiscount($kind,$id,$owner)) {
             throw new RuntimeException('Reservation needs review');
         }

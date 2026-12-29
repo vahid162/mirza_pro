@@ -57,10 +57,14 @@ class ServiceMonitor
                 if ($this->status_cron['day'])
                     $this->checkTimeExpiration($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
             }
-            if ($this->status_cron['remove'])
-                $this->shouldRemoveService($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
-            if ($this->status_cron['remove_volume'])
-                $this->shouldRemoveServiceـvolume($data['invoice'], $data['user'], $data['userData'], $invoice['username']);
+            $reason = AutomaticRemoval::reason($this->setting, $data['panel'], $data['userData'], time());
+            if ($reason !== null) {
+                if (AutomaticRemoval::attempt($this->pdo, $this->Panel, $data['invoice'], $data['panel'], $data['user'], $reason)) {
+                    $this->notifyRemoved($data['invoice'], $data['user'], $data['userData'], $reason);
+                }
+                // A failed recheck or an uncertain deletion also invalidates this snapshot.
+                continue;
+            }
             if ($data['panel']['inboundstatus'] == "oninbounddisable" && $data['panel']['type'] == "marzban" && $data['panel']['version_panel'] != "1")
                 $this->active_inbound_expire($data['invoice'], $data['userData'], $data['panel']);
         }
@@ -125,79 +129,25 @@ class ServiceMonitor
             return true;
         }
     }
-    private function shouldRemoveService($invoice, $user, $userData, $username)
+
+    private function notifyRemoved($invoice, $user, $userData, $reason)
     {
-        if (!in_array($userData['status'], ['limited', 'expired']))
-            return false;
-        if (empty($userData['expire']))
-            return false;
-        $timeService = $userData['expire'] - time();
-        $daysRemaining = intval($timeService / 86400);
-        $removalThreshold = intval("-" . $this->setting['removedayc']);
-        $result = $daysRemaining <= $removalThreshold;
-        $statusText = [
-            'active' => $this->textBotLang['users']['status']['active'],
-            'limited' => $this->textBotLang['users']['status']['limited'],
-            'disabled' => $this->textBotLang['users']['status']['disabled'],
-            'expired' => $this->textBotLang['users']['status']['expired'],
-            'on_hold' => $this->textBotLang['users']['status']['on_hold'],
-            'Unknown' => $this->textBotLang['users']['status']['unknown']
-        ][$userData['status']];
-        $remainingVolume = formatBytes($userData['data_limit'] - $userData['used_traffic']);
-        if ($result) {
-            update("invoice", "status", "removeTime", "username", $username);
-            $this->Panel->RemoveUser($invoice['Service_location'], $username);
-            $message = sprintf($this->textBotLang['users']['notify']['serviceDeleted'], $invoice['username']);
-            $reportMessage = sprintf($this->textBotLang['users']['notify']['deleteInfo'], $invoice['username'], $statusText, $daysRemaining, $remainingVolume);
-            $this->send_notifactions($invoice, $user, $message, false, $invoice['bottype']);
-            $this->sendReportNotification($reportMessage);
-        }
-    }
-    private function shouldRemoveServiceـvolume($invoice, $user, $userData, $username)
-    {
-        if (!in_array($userData['status'], ['limited', 'expired']))
-            return false;
-        $panel = select("marzban_panel", "*", "name_panel", $invoice['Service_location'], "select");
-        if (!in_array($panel['type'], ["marzban", "x-ui_single"]))
-            return;
-        if (($userData['data_limit_reset'] ?? null) != "no_reset")
-            return;
-        if ($userData['status'] == "Unsuccessful")
-            return;
-        if (in_array($userData['status'], ['Unknown', 'active', 'on_hold', 'disabled', 'expired']))
-            return;
-        if (empty($userData['online_at']) or $userData['online_at'] == null) {
-            $timelastconect = 0;
+        $username = $invoice['username'];
+        $daysRemaining = (int) (($userData['expire'] - time()) / self::SECONDS_PER_DAY);
+        $status = $this->textBotLang['users']['status'][$userData['status']];
+        $remaining = formatBytes($userData['data_limit'] - $userData['used_traffic']);
+        $texts = $this->textBotLang['users']['notify'];
+        if ($reason === 'removeTime') {
+            $message = sprintf($texts['serviceDeleted'], $username);
+            $report = sprintf($texts['deleteInfo'], $username, $status, $daysRemaining, $remaining);
         } else {
-            $time = strtotime($userData['online_at']);
-            if ($time === false)
-                return;
-            $timelastconect = (time() - $time) / 86400;
+            $message = sprintf($texts['serviceDeleted2'], $username);
+            $report = sprintf($texts['volumeDeleteInfo'], $username, $status, $daysRemaining, $remaining, $userData['online_at']);
         }
-        if ($timelastconect == 0)
-            return;
-        $timeService = $userData['expire'] - time();
-        $daysRemaining = intval($timeService / 86400);
-        $removalThreshold = intval($this->setting['cronvolumere']);
-        $result = $timelastconect >= $removalThreshold;
-        $statusText = [
-            'active' => $this->textBotLang['users']['status']['active'],
-            'limited' => $this->textBotLang['users']['status']['limited'],
-            'disabled' => $this->textBotLang['users']['status']['disabled'],
-            'expired' => $this->textBotLang['users']['status']['expired'],
-            'on_hold' => $this->textBotLang['users']['status']['on_hold'],
-            'Unknown' => $this->textBotLang['users']['status']['unknown']
-        ][$userData['status']];
-        $remainingVolume = formatBytes($userData['data_limit'] - $userData['used_traffic']);
-        if ($result) {
-            update("invoice", "status", "removevolume", "username", $username);
-            $this->Panel->RemoveUser($invoice['Service_location'], $username);
-            $message = sprintf($this->textBotLang['users']['notify']['serviceDeleted2'], $username);
-            $reportMessage = sprintf($this->textBotLang['users']['notify']['volumeDeleteInfo'], $username, $statusText, $daysRemaining, $remainingVolume, $userData['online_at']);
-            $this->send_notifactions($invoice, $user, $message, false, $invoice['bottype']);
-            $this->sendReportNotification($reportMessage);
-        }
+        $this->send_notifactions($invoice, $user, $message, false, $invoice['bottype']);
+        $this->sendReportNotification($report);
     }
+
     private function active_inbound_expire($invoice, $userData, $panel_info)
     {
         if ($invoice['uuid'] != null || $userData['data_limit_reset'] != "no_reset" || !in_array($userData['status'], ['expired', 'limited']))
