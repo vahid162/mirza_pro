@@ -357,7 +357,7 @@ function mini_user_info(array $data, string $method): void
                 'count_payment' => $countpayment,
                 'group_type' => $groupuser,
                 'time_join' => $userjoin,
-                'affiliatescount' => $user_info['affiliatescount']
+                'affiliatescount' => (string)mirzaReferralCount((string)$user_info['id'])
 
             ]
         ]);

@@ -67,7 +67,7 @@ def bundle_files():
 
 def build(out):
     version = Path('version').read_text().rstrip('\n')
-    if version != '0.9.8.1' and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+    if version not in {'0.9.8.1', '0.9.8.2'} and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('Invalid release version')
     files = bundle_files()
     out.mkdir(exist_ok=True)

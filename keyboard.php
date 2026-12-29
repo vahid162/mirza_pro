@@ -1315,9 +1315,30 @@ $keyboardlinkapp = json_encode([
     ],
     'resize_keyboard' => true
 ]);
+function productHiddenOnPanel(array $product, $location): bool
+{
+    $hidden = json_decode((string) ($product['hide_panel'] ?? ''), true);
+    return is_array($hidden) && in_array($location, $hidden);
+}
+
+// Keep the duration picker and its product list in sync. Look up purchase history at most once per menu.
+function keyboardProductEligible(array $product, $location, bool $renewal, ?bool &$hasOrders): bool
+{
+    global $pdo, $from_id;
+    if (productHiddenOnPanel($product, $location)) return false;
+    if ($renewal) return $product['one_buy_status'] == '0';
+    if ($product['one_buy_status'] != '1') return true;
+    if ($hasOrders === null) {
+        $orders = $pdo->prepare("SELECT 1 FROM invoice WHERE Status != 'Unpaid' AND id_user = ? LIMIT 1");
+        $orders->execute([$from_id]);
+        $hasOrders = $orders->fetchColumn() !== false;
+    }
+    return !$hasOrders;
+}
+
 function KeyboardProduct($location, $query, $pricediscount, $datakeyboard, $statuscustom = false, $backuser = "backuser", $valuetow = null, $customvolume = "customsellvolume", $queryParams = [])
 {
-    global $pdo, $textbotlang, $from_id;
+    global $pdo, $textbotlang;
     $product = ['inline_keyboard' => []];
     $statusshowprice = config_get('shop', "statusshowprice");
     $stmt = $pdo->prepare($query);
@@ -1327,21 +1348,10 @@ function KeyboardProduct($location, $query, $pricediscount, $datakeyboard, $stat
     } else {
         $valuetow = "";
     }
-    $countorder = null;
+    $hasOrders = null;
+    $renewal = $datakeyboard === 'serviceextendselects-';
     while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        $hide_panel = json_decode($result['hide_panel'], true);
-        if (in_array($location, $hide_panel))
-            continue;
-        if ($result['one_buy_status'] == "1") {
-            if ($countorder === null) {
-                $stmts2 = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status != 'Unpaid' AND id_user = :id_user");
-                $stmts2->bindValue(':id_user', $from_id);
-                $stmts2->execute();
-                $countorder = (int) $stmts2->fetchColumn();
-            }
-            if ($countorder != 0)
-                continue;
-        }
+        if (!keyboardProductEligible($result, $location, $renewal, $hasOrders)) continue;
         if (intval($pricediscount) != 0) {
             $resultper = ($result['price_product'] * $pricediscount) / 100;
             $result['price_product'] = $result['price_product'] - $resultper;
@@ -1396,80 +1406,38 @@ function KeyboardCategory($location, $agent, $backuser = "backuser", $callbackPr
 function keyboardTimeCategory($name_panel, $agent, $callback_data = "producttime_", $callback_data_back = "backuser", $statuscustomvolume = false, $statusbtnextend = false)
 {
     global $pdo, $textbotlang;
-    $stmt = $pdo->prepare("SELECT (Service_time) FROM product WHERE (Location = :name_panel OR Location = '/all') AND  agent = :agent");
-    $stmt->bindValue(':name_panel', $name_panel, PDO::PARAM_STR);
-    $stmt->bindValue(':agent', $agent, PDO::PARAM_STR);
-    $stmt->execute();
-    $montheproduct = array_flip(array_flip($stmt->fetchAll(PDO::FETCH_COLUMN)));
+    $stmt = $pdo->prepare("SELECT Service_time, hide_panel, one_buy_status FROM product
+        WHERE (Location = :name_panel OR Location = '/all') AND agent = :agent");
+    $stmt->execute([':name_panel' => $name_panel, ':agent' => $agent]);
+    $renewal = $callback_data === 'productextendmonths_';
+    $hasOrders = null;
+    $days = [];
+    while ($plan = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $value = (string) $plan['Service_time'];
+        if (!ctype_digit($value) || strlen($callback_data . $value) > 64) continue;
+        if (keyboardProductEligible($plan, $name_panel, $renewal, $hasOrders)) {
+            $days[$value] = null;
+        }
+    }
+
+    // Preserve the established order and month labels unless two durations share a label.
+    $standard = [1 => '1day', 7 => '7day', 31 => 1, 30 => 1, 61 => 2, 60 => 2,
+        91 => 3, 90 => 3, 121 => 4, 120 => 4, 181 => 6, 180 => 6, 365 => 365];
+    $labels = array_intersect_key($standard, $days);
+    $counts = array_count_values($labels);
+    ksort($days, SORT_NUMERIC);
+    $labels += $days;
+    if (array_key_exists(0, $labels)) {
+        unset($labels[0]);
+        $labels[0] = 'byVolume';
+    }
     $monthkeyboard = ['inline_keyboard' => []];
-    if (in_array("1", $montheproduct)) {
+    foreach ($labels as $value => $key) {
+        $title = $key !== null && ($counts[$key] ?? 1) === 1
+            ? $textbotlang['common']['duration'][$key]
+            : '⏳ ' . $value . ' ' . trim($textbotlang['users']['status']['day']);
         $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['1day'], 'callback_data' => "{$callback_data}1"]
-        ];
-    }
-    if (in_array("7", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['7day'], 'callback_data' => "{$callback_data}7"]
-        ];
-    }
-    if (in_array("31", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['1'], 'callback_data' => "{$callback_data}31"]
-        ];
-    }
-    if (in_array("30", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['1'], 'callback_data' => "{$callback_data}30"]
-        ];
-    }
-    if (in_array("61", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['2'], 'callback_data' => "{$callback_data}61"]
-        ];
-    }
-    if (in_array("60", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['2'], 'callback_data' => "{$callback_data}60"]
-        ];
-    }
-    if (in_array("91", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['3'], 'callback_data' => "{$callback_data}91"]
-        ];
-    }
-    if (in_array("90", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['3'], 'callback_data' => "{$callback_data}90"]
-        ];
-    }
-    if (in_array("121", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['4'], 'callback_data' => "{$callback_data}121"]
-        ];
-    }
-    if (in_array("120", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['4'], 'callback_data' => "{$callback_data}120"]
-        ];
-    }
-    if (in_array("181", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['6'], 'callback_data' => "{$callback_data}181"]
-        ];
-    }
-    if (in_array("180", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['6'], 'callback_data' => "{$callback_data}180"]
-        ];
-    }
-    if (in_array("365", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['365'], 'callback_data' => "{$callback_data}365"]
-        ];
-    }
-    if (in_array("0", $montheproduct)) {
-        $monthkeyboard['inline_keyboard'][] = [
-            ['text' => $textbotlang['common']['duration']['byVolume'], 'callback_data' => "{$callback_data}0"]
+            ['text' => $title, 'callback_data' => $callback_data . $value]
         ];
     }
     if ($statusbtnextend)

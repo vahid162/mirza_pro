@@ -112,7 +112,8 @@ try {
     $ref=(string)random_int(10000000000,19999999999);
     $buyer=(string)random_int(20000000000,29999999999);
     runCommission(static function () use ($ref,$buyer) {
-        verifyCommissionDB(!commissionScalar('SELECT count(*) FROM referral_commissions'),'nonempty commissions');
+        verifyCommissionDB(!commissionScalar('SELECT COUNT(*) FROM referral_commissions WHERE buyer_id=? OR referrer_id=?',
+            $buyer,$ref),'fixture conflicts with existing commissions');
         commissionCreateUser($ref,'0');
         commissionCreateUser($buyer,$ref);
         commissionSql("UPDATE affiliates SET status_commission='oncommission',porsant_one_buy='off_buy_porsant'");

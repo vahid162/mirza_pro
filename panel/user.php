@@ -79,6 +79,7 @@ $initials = mb_strtoupper(mb_substr($fullName ?: ($username ?: 'U'), 0, 1, 'UTF-
 $pageTitle = $fullName ?: ($username ? '@' . $username : $textbotlang['panel']['userNumberPrefix'] . $id);
 $activeNav = 'users';
 $showPageHead = false;
+$currentReferrals = mirzaReferralCount((string)$id);
 include __DIR__ . '/inc/layout_head.php';
 ?>
 
@@ -180,10 +181,10 @@ include __DIR__ . '/inc/layout_head.php';
                         <span class="kv-val cm" style="color:var(--ac)"><?= htmlspecialchars($user['affiliates']) ?></span>
                     </div>
                 <?php endif; ?>
-                <?php if ((int) ($user['affiliatescount'] ?? 0) > 0): ?>
+                <?php if ($currentReferrals > 0): ?>
                     <div class="kv">
                         <span class="kv-key"><?= $textbotlang['panel']['userOrdersTabLabel'] ?></span>
-                        <span class="kv-val"><?= number_format((int) $user['affiliatescount']) ?> <?= $textbotlang['panel']['userColService'] ?></span>
+                        <span class="kv-val"><?= number_format($currentReferrals) ?> <?= $textbotlang['panel']['userColService'] ?></span>
                     </div>
                 <?php endif; ?>
                 <?php if ((int) ($user['score'] ?? 0) > 0): ?>

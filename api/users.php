@@ -41,7 +41,7 @@ function usr_users(array $data, string $method): void
         $stmt->execute([':id_user' => $search, ':username' => $search] + $agentParams);
         $totalUsers = (int) $stmt->fetchColumn();
         $totalPages = (int) ceil($totalUsers / $limit);
-        $query = "SELECT id as user_id,username,limit_usertest,roll_Status,number,Balance,User_Status,agent,affiliatescount,affiliates,cardpayment,register as time_join,verify,pricediscount,last_message_time,limit_usertest,score,joinchannel,status_cron,expire,maxbuyagent FROM user WHERE (id  LIKE CONCAT('%', :user_id, '%') OR username  LIKE CONCAT('%', :username, '%')) $agent_type ORDER BY register DESC,Balance DESC LIMIT :limit OFFSET :offset";
+        $query = "SELECT id as user_id,username,limit_usertest,roll_Status,number,Balance,User_Status,agent,affiliates,cardpayment,register as time_join,verify,pricediscount,last_message_time,limit_usertest,score,joinchannel,status_cron,expire,maxbuyagent FROM user WHERE (id  LIKE CONCAT('%', :user_id, '%') OR username  LIKE CONCAT('%', :username, '%')) $agent_type ORDER BY register DESC,Balance DESC LIMIT :limit OFFSET :offset";
         $stmt = $pdo->prepare($query);
         $stmt->bindValue(':username', $q, PDO::PARAM_STR);
         $stmt->bindValue(':user_id', $q, PDO::PARAM_STR);
@@ -52,6 +52,10 @@ function usr_users(array $data, string $method): void
         }
         $stmt->execute();
         $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $counts = mirzaReferralCounts(array_column($users, 'user_id'));
+        foreach ($users as $key => $record) {
+            $users[$key]['affiliatescount'] = (string)($counts[$record['user_id']] ?? 0);
+        }
         sendJsonResponse(true, "Successful", [
             'users' => $users,
             'pagination' => [
@@ -79,7 +83,7 @@ function usr_user(array $data, string $method): void
     }
 
     try {
-        $stmt = $pdo->prepare("SELECT id as user_id,username,limit_usertest,roll_Status,number,Balance,User_Status,agent,affiliatescount,affiliates,cardpayment,register as time_join,verify,pricediscount,last_message_time,limit_usertest,score,joinchannel,status_cron,expire,maxbuyagent,limitchangeloc,description_blocking FROM user WHERE id = :user_id");
+        $stmt = $pdo->prepare("SELECT id as user_id,username,limit_usertest,roll_Status,number,Balance,User_Status,agent,affiliates,cardpayment,register as time_join,verify,pricediscount,last_message_time,limit_usertest,score,joinchannel,status_cron,expire,maxbuyagent,limitchangeloc,description_blocking FROM user WHERE id = :user_id");
         $stmt->bindValue(':user_id', intval($data['chat_id']), PDO::PARAM_INT);
         $stmt->execute();
         $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -95,6 +99,7 @@ function usr_user(array $data, string $method): void
                 ]
             ]);
         }
+        $users[0]['affiliatescount'] = (string)mirzaReferralCount((string)$users[0]['user_id']);
         $stmt = $pdo->prepare("SELECT SUM(price_product) as sum_price,COUNT(username) as count_invoice FROM invoice WHERE name_product != :name_product AND  id_user = :user_id AND Status != 'Unpaid'");
         $stmt->bindValue(':user_id', intval($users[0]['user_id']), PDO::PARAM_INT);
         $stmt->bindValue(':name_product', $textbotlang['common']['labels']['testServiceName'], PDO::PARAM_STR);

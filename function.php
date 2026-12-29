@@ -1129,6 +1129,7 @@ function paymentOrder($order_id): array
     ];
 }
 require_once __DIR__ . '/db/settlement.php';
+require_once __DIR__ . '/db/referral_gifts.php';
 
 function claimPaymentPaid($order_id, string $method, $ownerId = null, string $expected = 'Unpaid', ?array $verified = null): bool
 {

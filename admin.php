@@ -2257,7 +2257,7 @@ elseif ($datain == "systemsms") {
     } else {
         $text_expie_agent = "";
     }
-    $textinfouser = sprintf($textbotlang['Admin']['manageUser']['infoSummary'], $user['User_Status'], $user['username'], $id_user, $id_user, $user['codeInvitation'], $userjoin, $lastmessage, $user['limit_usertest'], $roll_Status, $user['number'], $user['agent'], $user['affiliatescount'], $user['affiliates'], $userverify, $showcart, $user['score'], $sumvolume['SUM(Volume)'], $text_expie_agent, $user['Balance'], $dayListSell['COUNT(*)'], $balanceall['SUM(price)'], $subbuyuser['SUM(price_product)'], $user['pricediscount'], $listhours, $suminvoicehours, $listmonth, $suminvoicemonth);
+    $textinfouser = sprintf($textbotlang['Admin']['manageUser']['infoSummary'], $user['User_Status'], $user['username'], $id_user, $id_user, $user['codeInvitation'], $userjoin, $lastmessage, $user['limit_usertest'], $roll_Status, $user['number'], $user['agent'], mirzaReferralCount((string)$id_user), $user['affiliates'], $userverify, $showcart, $user['score'], $sumvolume['SUM(Volume)'], $text_expie_agent, $user['Balance'], $dayListSell['COUNT(*)'], $balanceall['SUM(price)'], $subbuyuser['SUM(price_product)'], $user['pricediscount'], $listhours, $suminvoicehours, $listmonth, $suminvoicemonth);
     if (isset($datain[0]) && $datain[0] == "u") {
         telegram('answerCallbackQuery', array(
             'callback_query_id' => $callback_query_id,
@@ -3357,163 +3357,33 @@ elseif ($datain == "systemsms") {
     $keyboard_json = json_encode($keyboardlists);
     update("user", "pagenumber", $next_page, "id", $from_id);
     Editmessagetext($from_id, $message_id, $textbotlang['Admin']['manageUser']['manageUserBtnDesc'], $keyboard_json);
-} elseif ($datain == "listrefral") {
-    update("user", "pagenumber", "1", "id", $from_id);
-    $page = 1;
-    $items_per_page = 10;
-    $start_index = ($page - 1) * $items_per_page;
-    $result = $pdo->prepare("SELECT * FROM user WHERE affiliatescount != '0'  LIMIT ?, ?");
-    $result->bindValue(1, $start_index, PDO::PARAM_INT);
-    $result->bindValue(2, $items_per_page, PDO::PARAM_INT);
-    $result->execute();
-    $keyboardlists = [
-        'inline_keyboard' => [],
-    ];
-    $keyboardlists['inline_keyboard'][] = [
-        ['text' => $textbotlang['keyboard']['operation'], 'callback_data' => "action"],
-        ['text' => $textbotlang['keyboard']['username'], 'callback_data' => "username"],
-        ['text' => $textbotlang['keyboard']['userId'], 'callback_data' => "iduser"]
-    ];
-    while ($row = ($result)->fetch(PDO::FETCH_ASSOC)) {
-        $keyboardlists['inline_keyboard'][] = [
-            [
-                'text' => $textbotlang['Admin']['manageUser']['manageUserBtn'],
-                'callback_data' => "manageuser_" . $row['id']
-            ],
-            [
-                'text' => $row['username'],
-                'callback_data' => "username"
-            ],
-            [
-                'text' => $row['id'],
-                'callback_data' => $row['id']
-            ],
+} elseif (in_array($datain, ['listrefral', 'next_pageuserrefral', 'previous_pageuserrefral'], true)) {
+    $current = max(1, (int)$user['pagenumber']);
+    $target = match ($datain) {
+        'next_pageuserrefral' => $current + 1,
+        'previous_pageuserrefral' => $current - 1,
+        default => 1,
+    };
+    [$page, $referrers, $hasNext] = mirzaReferrerPage($target);
+    $buttons = [[
+        ['text' => $textbotlang['keyboard']['operation'], 'callback_data' => 'action'],
+        ['text' => $textbotlang['keyboard']['username'], 'callback_data' => 'username'],
+        ['text' => $textbotlang['keyboard']['userId'], 'callback_data' => 'iduser'],
+    ]];
+    foreach ($referrers as $row) {
+        $buttons[] = [
+            ['text' => $textbotlang['Admin']['manageUser']['manageUserBtn'], 'callback_data' => 'manageuser_' . $row['id']],
+            ['text' => $row['username'] ?: '-', 'callback_data' => 'username'],
+            ['text' => $row['id'], 'callback_data' => (string)$row['id']],
         ];
     }
-    $pagination_buttons = [
-        [
-            'text' => $textbotlang['users']['page']['next'],
-            'callback_data' => 'next_pageuserrefral'
-        ],
-        [
-            'text' => $textbotlang['users']['page']['previous'],
-            'callback_data' => 'previous_pageuserrefral'
-        ]
-    ];
-    $backbtn = [
-        [
-            'text' => $textbotlang['keyboard']['backToPrev'],
-            'callback_data' => 'backlistuser'
-        ]
-    ];
-    $keyboardlists['inline_keyboard'][] = $backbtn;
-    $keyboardlists['inline_keyboard'][] = $pagination_buttons;
-    $keyboard_json = json_encode($keyboardlists);
-    Editmessagetext($from_id, $message_id, $textbotlang['Admin']['manageUser']['manageUserBtnDesc'], $keyboard_json);
-} elseif ($datain == 'next_pageuserrefral') {
-    $numpage = select("user", "*", null, null, "count");
-    $page = $user['pagenumber'];
-    $items_per_page = 10;
-    $sum = $user['pagenumber'] * $items_per_page;
-    if ($sum > $numpage) {
-        $next_page = 1;
-    } else {
-        $next_page = $page + 1;
-    }
-    $start_index = ($next_page - 1) * $items_per_page;
-    $result = $pdo->prepare("SELECT * FROM user WHERE affiliatescount != '0'  LIMIT ?, ?");
-    $result->bindValue(1, $start_index, PDO::PARAM_INT);
-    $result->bindValue(2, $items_per_page, PDO::PARAM_INT);
-    $result->execute();
-    $keyboardlists = [
-        'inline_keyboard' => [],
-    ];
-    $keyboardlists['inline_keyboard'][] = [
-        ['text' => $textbotlang['keyboard']['operation'], 'callback_data' => "action"],
-        ['text' => $textbotlang['keyboard']['username'], 'callback_data' => "username"],
-        ['text' => $textbotlang['keyboard']['userId'], 'callback_data' => "iduser"]
-    ];
-    while ($row = ($result)->fetch(PDO::FETCH_ASSOC)) {
-        $keyboardlists['inline_keyboard'][] = [
-            [
-                'text' => $textbotlang['Admin']['manageUser']['manageUserBtn'],
-                'callback_data' => "manageuser_" . $row['id']
-            ],
-            [
-                'text' => $row['username'],
-                'callback_data' => "username"
-            ],
-            [
-                'text' => $row['id'],
-                'callback_data' => $row['id']
-            ],
-        ];
-    }
-    $pagination_buttons = [
-        [
-            'text' => $textbotlang['users']['page']['next'],
-            'callback_data' => 'next_pageuserrefral'
-        ],
-        [
-            'text' => $textbotlang['users']['page']['previous'],
-            'callback_data' => 'previous_pageuserrefral'
-        ]
-    ];
-    $keyboardlists['inline_keyboard'][] = $pagination_buttons;
-    $keyboard_json = json_encode($keyboardlists);
-    update("user", "pagenumber", $next_page, "id", $from_id);
-    Editmessagetext($from_id, $message_id, $textbotlang['Admin']['manageUser']['manageUserBtnDesc'], $keyboard_json);
-} elseif ($datain == 'previous_pageuserrefral') {
-    $page = $user['pagenumber'];
-    $items_per_page = 10;
-    if ($user['pagenumber'] <= 1) {
-        $next_page = 1;
-    } else {
-        $next_page = $page - 1;
-    }
-    $start_index = ($next_page - 1) * $items_per_page;
-    $result = $pdo->prepare("SELECT * FROM user WHERE affiliatescount != '0'  LIMIT ?, ?");
-    $result->bindValue(1, $start_index, PDO::PARAM_INT);
-    $result->bindValue(2, $items_per_page, PDO::PARAM_INT);
-    $result->execute();
-    $keyboardlists = [
-        'inline_keyboard' => [],
-    ];
-    $keyboardlists['inline_keyboard'][] = [
-        ['text' => $textbotlang['keyboard']['operation'], 'callback_data' => "action"],
-        ['text' => $textbotlang['keyboard']['username'], 'callback_data' => "username"],
-        ['text' => $textbotlang['keyboard']['userId'], 'callback_data' => "iduser"]
-    ];
-    while ($row = ($result)->fetch(PDO::FETCH_ASSOC)) {
-        $keyboardlists['inline_keyboard'][] = [
-            [
-                'text' => $textbotlang['Admin']['manageUser']['manageUserBtn'],
-                'callback_data' => "manageuser_" . $row['id']
-            ],
-            [
-                'text' => $row['username'],
-                'callback_data' => "username"
-            ],
-            [
-                'text' => $row['id'],
-                'callback_data' => $row['id']
-            ],
-        ];
-    }
-    $pagination_buttons = [
-        [
-            'text' => $textbotlang['users']['page']['next'],
-            'callback_data' => 'next_pageuserrefral'
-        ],
-        [
-            'text' => $textbotlang['users']['page']['previous'],
-            'callback_data' => 'previous_pageuserrefral'
-        ]
-    ];
-    $keyboardlists['inline_keyboard'][] = $pagination_buttons;
-    $keyboard_json = json_encode($keyboardlists);
-    update("user", "pagenumber", $next_page, "id", $from_id);
-    Editmessagetext($from_id, $message_id, $textbotlang['Admin']['manageUser']['manageUserBtnDesc'], $keyboard_json);
+    $nav = [];
+    if ($hasNext) $nav[] = ['text' => $textbotlang['users']['page']['next'], 'callback_data' => 'next_pageuserrefral'];
+    if ($page > 1) $nav[] = ['text' => $textbotlang['users']['page']['previous'], 'callback_data' => 'previous_pageuserrefral'];
+    if ($nav) $buttons[] = $nav;
+    $buttons[] = [['text' => $textbotlang['keyboard']['backToPrev'], 'callback_data' => 'backlistuser']];
+    update("user", "pagenumber", $page, "id", $from_id);
+    Editmessagetext($from_id, $message_id, $textbotlang['Admin']['manageUser']['manageUserBtnDesc'], json_encode(['inline_keyboard' => $buttons]));
 } elseif (preg_match('/addbalanceuser_(\w+)/', $datain, $dataget) && ($adminrulecheck['rule'] == "administrator" || $adminrulecheck['rule'] == "Seller")) {
     $iduser = $dataget[1];
     update("user", "Processing_value", $iduser, "id", $from_id);

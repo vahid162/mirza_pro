@@ -1,22 +1,14 @@
-# Mirza Pro 0.9.8.1
+# Mirza Pro 0.9.8.2
 
-Maintenance release for deployments on the 0.9.8 branch.
+Maintenance update for the 0.9.8.1 release line.
 
-- Settle each eligible new purchase and its referral credit in the same SQL transaction, with a unique invoice ledger. Applies to bot wallet, linked payments and Mini App purchases. No historic commission backfill.
-- Recheck account identity, service ownership and current limits before automated removal. Hold uncertain deletions for operator review. Only send a success notice after verified removal.
-- Verify scheduled backup writes and the Telegram document receipt. A failed transfer leaves one private pending snapshot for investigation and reports a cron error.
-- Include the earlier wallet payment, receipt, Stars retry and interrupted order recovery corrections.
+- Returning through an invitation link opens the normal menu without a misleading referral warning. An eligible, visible duration picker remains usable. Existing referral and purchase records stay intact.
+- Record new referrals, their counters and membership reports atomically. Claim enabled membership gifts and credit both wallets together. Skip inconsistent legacy attributions. Display current referral counts on the bot, user detail screen and Mini App.
+- Give users a clear message when no trial is available and offer a purchase path when enabled. Filter unavailable durations, distinguish similarly named periods and support custom day counts.
+- Fix empty service and renewal menus, pagination across eligible invoices and stale renewal actions. Load only the fields needed for one page and one extra row.
 
-## Upgrade from 0.9.8
+## Upgrade from 0.9.8.1
 
-Back up and verify the current database and bot files first. Stage the hosting ZIP privately. Verify its SHA-256 checksum. Retain the configured config.php, language overrides, caches, locks and pending queues. Keep the existing PDO host, explicit TCP port if configured, database name and credentials. Exclude install/ from live upgrades. Keep the existing CLI dispatcher.
+Back up and verify the database and application first. Verify the hosting ZIP checksum and stage it privately. Keep the existing config.php, database connection, language overrides, queues, locks, caches and CLI dispatcher. Exclude install/ from the live tree. Pause only the bot, wait for its current work to finish, swap the staged code, and verify webhook, purchase menus and scheduled tasks. No schema migration, historical credits or reassignment of existing referrals are included. Keep the previous application available for rollback and preserve any new transactions.
 
-Pause requests to this bot and drain running jobs. With the preserved config.php in the staged application, run the following once using the application PHP CLI. This creates only the empty referral_commissions table. The --print-sql option prints the same statement for a database operator. If the table already exists, review its schema before proceeding.
-
-```sh
-php db/upgrade-0.9.8.1.php --apply
-```
-
-Activate the staged files, verify the web and CLI connect to the intended database, then check webhook health, cron, wallets and pending orders. For code rollback, keep the current database and its ledger. Never overwrite new activity from an older dump. Reconcile any orders in review against panel and payment evidence before acting.
-
-The scheduled backup uses a private directory under the PHP CLI temporary directory. Inspect last-sent.json for the most recent verified delivery. Investigate pending.sql privately. Temporary storage can be cleared on reboot. Retain independent backups.
+Earlier deployments must complete the 0.9.8.1 database upgrade before installing this update.
