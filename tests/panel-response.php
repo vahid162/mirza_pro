@@ -54,7 +54,6 @@ function select($table, $fields = '*', $key = null, $value = null, $fetch = null
         foreach ($GLOBALS['fixture']['panels'] as $panel) if ($panel[$key] === $value) return $panel;
         return null;
     }
-    if ($table === 'invoice') return ['username' => $value, 'Status' => 'active', 'id_user' => 'fixture-user', 'time_sell' => time() - 2 * 86400];
     throw new RuntimeException('Unexpected select in offline test');
 }
 function marzbanLogin($panel)
@@ -72,7 +71,7 @@ function curl_exec($handle) { $GLOBALS['fixture']['requests']++; return $GLOBALS
 function curl_errno($handle) { return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['errno']; }
 function curl_getinfo($handle, $option) { return $GLOBALS['fixture']['responses'][$GLOBALS['fixture']['current']]['status']; }
 function sendmessage(...$arguments) { $GLOBALS['fixture']['sent'][] = $arguments; }
-function update(...$arguments) { $GLOBALS['fixture']['updated'][] = $arguments; }
+function clearSelectCache(...$arguments) {}
 function config_all(string $group): array
 {
     if ($group !== 'setting') throw new RuntimeException('Unexpected config group in offline job');
@@ -82,15 +81,25 @@ function config_all(string $group): array
 class FixtureStatement
 {
     private int $position = 0;
-    public function __construct(private bool $panels) {}
-    public function execute($parameters = []) { return true; }
-    public function fetch($mode = null) { return $this->panels ? ($GLOBALS['fixture']['panels'][$this->position++] ?? false) : false; }
-    public function fetchColumn() { return false; }
-    public function bindParam(...$arguments) { return true; }
+    public function __construct(private string $query) {}
+    public function execute($parameters = []) {
+        if (str_starts_with($this->query, 'UPDATE invoice')) {
+            $GLOBALS['fixture']['updated'][] = $parameters;
+        }
+        return true;
+    }
+    public function fetch($mode = null) {
+        return str_contains($this->query, 'FROM marzban_panel') ? ($GLOBALS['fixture']['panels'][$this->position++] ?? false) : false;
+    }
+    public function fetchAll($mode = null) {
+        return [['id_invoice' => 'fixture-invoice', 'username' => 'fixture-service', 'Status' => 'active',
+            'Service_location' => 'healthy-panel', 'id_user' => 'fixture-user', 'time_sell' => time() - 2 * 86400]];
+    }
+    public function rowCount() { return 1; }
 }
 class FixturePDO
 {
-    public function prepare($query) { return new FixtureStatement(str_contains($query, 'FROM marzban_panel')); }
+    public function prepare($query) { return new FixtureStatement($query); }
 }
 function runActualJob(): void
 {

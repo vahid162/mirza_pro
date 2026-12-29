@@ -14,7 +14,10 @@ if (!checktelegramip() || !webhookSecretMatches(config_get('setting', 'webhook_s
 }
 $webhookUpdate = requireTelegramWebhookUpdate();
 require_once 'botapi.php';
-if (isDuplicateUpdate($update_id)) {
+// A retry after a crash must still reach checkoutStars. Its durable charge
+// key and order status, written in the same transaction, handle duplicates.
+$isStarSettlement = isset($webhookUpdate['message']['successful_payment']);
+if (!$isStarSettlement && isDuplicateUpdate($update_id)) {
     http_response_code(200);
     exit;
 }
@@ -73,6 +76,10 @@ $lockWait = isset($update['pre_checkout_query']) || isset($update['message']['su
 $userLock = $pdo->prepare("SELECT GET_LOCK(?, $lockWait)");
 $userLock->execute(["mirza_user_" . $from_id]);
 if ((int) $userLock->fetchColumn() !== 1) {
+    if ($isStarSettlement) {
+        http_response_code(503);
+        return;
+    }
     if ($callback_query_id) {
         telegram('answerCallbackQuery', ['callback_query_id' => $callback_query_id]);
     }
@@ -90,12 +97,9 @@ if (isset($update['pre_checkout_query'])) {
 if (isset($update['message']['successful_payment'])) {
     $Payment_report = checkoutStars($update['message']['successful_payment'],$update['message']['from']['id'] ?? null,true);
     if (!$Payment_report || !DirectPayment($Payment_report['id_order'])) return;
-    $pricecashback = config_get('pay', "chashbackstar");
+    $result = mirzaPaymentCashback($Payment_report);
     $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-    if ($pricecashback != "0") {
-        $result = ($Payment_report['price'] * $pricecashback) / 100;
-        $Balance_confrim = intval($Balance_id['Balance']) + $result;
-        addBalance($Balance_id['id'], $result);
+    if ($result > 0) {
         $text_report = sprintf($textbotlang['users']['Discount']['gift-deposit'], $result);
         sendmessage($Balance_id['id'], $text_report, null, 'HTML');
     }
@@ -1231,58 +1235,25 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
-    $subscriptionurl = $DataUserOut['subscription_url'];
+    $subscriptionurl = $DataUserOut['subscription_url'] ?? null;
+    if (!is_string($subscriptionurl) || $subscriptionurl === '' || !mb_check_encoding($subscriptionurl, 'UTF-8')) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
+        return;
+    }
+    $bakinfos = json_encode([
+        'inline_keyboard' => [
+            [
+                ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
+            ]
+        ]
+    ]);
+    update("user", "Processing_value", $nameloc['username'], "id", $from_id);
     if ($marzban_list_get['type'] == "WGDashboard") {
-        $textsub = $textbotlang['users']['status']['subscriptionFile'];
-        $bakinfos = json_encode([
-            'inline_keyboard' => [
-                [
-                    ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
-                ]
-            ]
-        ]);
-        update("user", "Processing_value", $nameloc['username'], "id", $from_id);
-        $subscriptionurl = $DataUserOut['subscription_url'];
-        $urlimage = qrTempPath("{$marzban_list_get['inboundid']}_{$nameloc['username']}.conf");
-        file_put_contents($urlimage, $subscriptionurl);
-        telegram('senddocument', [
-            'chat_id' => $from_id,
-            'document' => new CURLFile($urlimage),
-            'reply_markup' => $bakinfos,
-            'caption' => $textsub,
-            'parse_mode' => "HTML",
-        ]);
-        unlink($urlimage);
+        sendConfigFile($from_id, $subscriptionurl, $textbotlang['users']['status']['subscriptionFile'], $bakinfos,
+            "{$marzban_list_get['inboundid']}_{$nameloc['username']}");
     } else {
-        $textsub = "
-{$textbotlang['users']['status']['linksub']}
-           
-<code>$subscriptionurl</code>";
-        $bakinfos = json_encode([
-            'inline_keyboard' => [
-                [
-                    ['text' => $textbotlang['users']['status']['backinfo'], 'callback_data' => "productcheckdata"],
-                ]
-            ]
-        ]);
-        update("user", "Processing_value", $nameloc['username'], "id", $from_id);
-        $subscriptionurl = $DataUserOut['subscription_url'];
-        $randomString = bin2hex(random_bytes(3));
-        $urlimage = qrTempPath("$from_id$randomString.png");
-        $qrCode = createqrcode($subscriptionurl);
-        if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-            sendmessage($from_id, $textsub, $bakinfos, 'HTML');
-            return;
-        }
-        addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-        telegram('sendphoto', [
-            'chat_id' => $from_id,
-            'photo' => new CURLFile($urlimage),
-            'reply_markup' => $bakinfos,
-            'caption' => $textsub,
-            'parse_mode' => "HTML",
-        ]);
-        @unlink($urlimage);
+        $textsub = $textbotlang['users']['status']['linksub'] . "\n\n<code>" . qrEscape($subscriptionurl) . '</code>';
+        sendQrOrText($from_id, $subscriptionurl, $textsub, $bakinfos);
     }
 } elseif (preg_match('/removeauto-(\w+)/', $datain, $dataget)) {
     $id_invoice = $dataget[1];
@@ -1354,42 +1325,26 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['status']['error'], null, 'html');
         return;
     }
-    $config = "";
-    if ($dataget[2] == "1520") {
-        for ($i = 0; $i < count($DataUserOut['links']); ++$i) {
-            $randomString = bin2hex(random_bytes(3));
-            $urlimage = qrTempPath("$from_id$randomString.png");
-            $qrCode = createqrcode($DataUserOut['links'][$i]);
-            if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-                sendmessage($from_id, "<code>{$DataUserOut['links'][$i]}</code>", null, 'HTML');
-                continue;
-            }
-            addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-            telegram('sendphoto', [
-                'chat_id' => $from_id,
-                'photo' => new CURLFile($urlimage),
-                'caption' => "<code>{$DataUserOut['links'][$i]}</code>",
-                'parse_mode' => "HTML",
-            ]);
-            @unlink($urlimage);
+    $links = $DataUserOut['links'] ?? null;
+    $selection = $dataget[2];
+    if (!is_array($links) || !ctype_digit($selection)) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
+        return;
+    }
+    $selected = $selection === '1520' ? $links : [$links[$selection] ?? null];
+    $unique = [];
+    foreach ($selected as $link) {
+        if (is_string($link) && $link !== '' && mb_check_encoding($link, 'UTF-8')) {
+            $unique[$link] = $link;
         }
+    }
+    if (!$unique) {
+        sendmessage($from_id, $textbotlang['users']['status']['configReadError'], null, 'html');
         return;
     }
-    $randomString = bin2hex(random_bytes(3));
-    $urlimage = qrTempPath("$from_id$randomString.png");
-    $qrCode = createqrcode($DataUserOut['links'][$dataget[2]]);
-    if ($qrCode === null || @file_put_contents($urlimage, $qrCode->getString()) === false) {
-        sendmessage($from_id, "<code>{$DataUserOut['links'][$dataget[2]]}</code>", null, 'HTML');
-        return;
+    foreach ($unique as $link) {
+        sendQrOrText($from_id, $link, '<code>' . qrEscape($link) . '</code>');
     }
-    addBackgroundImage($urlimage, $qrCode, 'images.jpg');
-    telegram('sendphoto', [
-        'chat_id' => $from_id,
-        'photo' => new CURLFile($urlimage),
-        'caption' => "<code>{$DataUserOut['links'][$dataget[2]]}</code>",
-        'parse_mode' => "HTML",
-    ]);
-    @unlink($urlimage);
 } elseif (preg_match('/changestatus_(\w+)/', $datain, $dataget)) {
     $statuschangeservice = config_get('shop', "statuschangeservice");
     if ($statuschangeservice == "offstatus") {
@@ -1903,7 +1858,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     $pricelastextend = checkoutAmount($pricelastextend);
     if ($pricelastextend === null) return;
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if (($DataUserOut['status'] ?? 'Unsuccessful') === 'Unsuccessful' || !isset($DataUserOut['data_limit'],$DataUserOut['expire'])) {
+    if (($DataUserOut['status'] ?? 'Unsuccessful') === 'Unsuccessful' || !is_array($DataUserOut) || !array_key_exists('data_limit', $DataUserOut) || !array_key_exists('expire', $DataUserOut)) {
         sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
@@ -1965,8 +1920,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             'parse_mode' => "HTML"
         ]);
     }
-    $extend = $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $nameloc['username'], $prodcut['code_product'], $marzban_list_get['code_panel']);
+    $extend = paidPanelResult(fn() => $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $nameloc['username'], $prodcut['code_product'], $marzban_list_get['code_panel']));
     if (!finishWalletOrder('service_other',$renewalOrder,$from_id,$extend)) throw new RuntimeException('Pending renewal needs review');
+    if (!empty($extend['outcome_unknown'])) {
+        step('home', $from_id);
+        notifyPanelReview($from_id);
+        return;
+    }
     if ($extend['status'] == false) {
         $extend['msg'] = json_encode($extend['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorRenewService'], $marzban_list_get['name_panel'], $nameloc['username'], $extend['msg']);
@@ -2210,6 +2170,11 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             }
             $Balance_prim = $volume - $user['Balance'];
             $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+            if (!is_array($DataUserOut) || ($DataUserOut['status'] ?? '') === 'Unsuccessful'
+                || !array_key_exists('expire', $DataUserOut) || !array_key_exists('data_limit', $DataUserOut)) {
+                sendmessage($from_id, $textbotlang['users']['extraVolume']['serviceError'], null, 'HTML');
+                return;
+            }
             cancelPendingGatewayOrders($from_id);
             $stmt = $pdo->prepare("INSERT INTO service_other (id_user, username, value, type, time, price, status, output, payable_amount) VALUES (?, ?, ?, ?, ?, ?, 'unpaid', '', ?)");
             $stmt->execute([$from_id, $nameloc['username'], json_encode([
@@ -2235,7 +2200,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     }
     if (intval($extrapricevalue) <= 0) return;
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+    if (!is_array($DataUserOut) || !array_key_exists('data_limit', $DataUserOut) || !array_key_exists('expire', $DataUserOut) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
         sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
@@ -2251,8 +2216,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
         return;
     }
-    $extra_volume = $ManagePanel->extra_volume($nameloc['username'], $marzban_list_get['code_panel'], $data_limit);
+    $extra_volume = paidPanelResult(fn() => $ManagePanel->extra_volume($nameloc['username'], $marzban_list_get['code_panel'], $data_limit));
     if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_volume)) throw new RuntimeException('Pending change needs review');
+    if (!empty($extra_volume['outcome_unknown'])) {
+        step('home', $from_id);
+        notifyPanelReview($from_id);
+        return;
+    }
     if ($extra_volume['status'] == false) {
         $extra_volume['msg'] = json_encode($extra_volume['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraVolume'], $marzban_list_get['name_panel'], $nameloc['username'], $extra_volume['msg']);
@@ -2671,6 +2641,11 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             if (intval($pricelasttime) != 0) {
                 $Balance_prim = $pricelasttime - $user['Balance'];
                 $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
+                if (!is_array($DataUserOut) || ($DataUserOut['status'] ?? '') === 'Unsuccessful'
+                    || !array_key_exists('expire', $DataUserOut) || !array_key_exists('data_limit', $DataUserOut)) {
+                    sendmessage($from_id, $textbotlang['users']['extraVolume']['serviceError'], null, 'HTML');
+                    return;
+                }
                 cancelPendingGatewayOrders($from_id);
                 $stmt = $pdo->prepare("INSERT INTO service_other (id_user, username, value, type, time, price, status, output, payable_amount) VALUES (?, ?, ?, ?, ?, ?, 'unpaid', '', ?)");
                 $stmt->execute([$from_id, $nameloc['username'], json_encode([
@@ -2697,7 +2672,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     if (!is_numeric($extratimepricevalue) || $extratimepricevalue<=0) return;
     $extratimeday = $tmieextra / $extratimepricevalue;
     $DataUserOut = $ManagePanel->DataUser($nameloc['Service_location'], $nameloc['username']);
-    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+    if (!is_array($DataUserOut) || !array_key_exists('data_limit', $DataUserOut) || !array_key_exists('expire', $DataUserOut) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
         sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
@@ -2714,8 +2689,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
         return;
     }
-    $extra_time = $ManagePanel->extra_time($nameloc['username'], $marzban_list_get['code_panel'], $extratimeday);
+    $extra_time = paidPanelResult(fn() => $ManagePanel->extra_time($nameloc['username'], $marzban_list_get['code_panel'], $extratimeday));
     if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_time)) throw new RuntimeException('Pending change needs review');
+    if (!empty($extra_time['outcome_unknown'])) {
+        step('home', $from_id);
+        notifyPanelReview($from_id);
+        return;
+    }
     if ($extra_time['status'] == false) {
         $extra_time['msg'] = json_encode($extra_time['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraTime'], $marzban_list_get['name_panel'], $nameloc['username'], $extra_time['msg']);
@@ -3969,7 +3949,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         ]);
         $info_product = $stmt->fetch(PDO::FETCH_ASSOC);
         if (($info_product['one_buy_status'] ?? '0') == "1") {
-            $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE id_user = ? AND (Status != 'unpaid' OR id_payment IS NOT NULL)");
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE id_user = ? AND Status NOT IN ('Unsuccessful','failed') AND (Status != 'unpaid' OR id_payment IS NOT NULL)");
             $stmt->execute([$from_id]);
             if ((int) $stmt->fetchColumn() != 0) {
                 $info_product = false;
@@ -4106,7 +4086,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
             ]
         ]
     ];
-    $dataoutput = $ManagePanel->createUser($marzban_list_get['name_panel'], $info_product['code_product'], $username_ac, $datac);
+    $dataoutput = paidPanelResult(fn() => $ManagePanel->createUser($marzban_list_get['name_panel'], $info_product['code_product'], $username_ac, $datac), $username_ac);
     $delivery = mirzaDeliveryOutcome($dataoutput,$username_ac);
     if ($delivery !== 'success') {
         $errorMessage = $dataoutput['msg'] ?? 'unknown error';
@@ -4118,6 +4098,11 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         $dataoutput = ['msg'=>$errorMessage];
         if (!finishWalletOrder('invoice',$randomString,$from_id,['status'=>false,'outcome_unknown'=>$delivery==='review'])) {
             throw new RuntimeException('Purchase needs review');
+        }
+        if ($delivery === 'review') {
+            step('home', $from_id);
+            notifyPanelReview($from_id);
+            return;
         }
         sendmessage($from_id, $textbotlang['users']['sell']['errorConfig'], $keyboard, 'HTML');
         $texterros = sprintf($textbotlang['Admin']['reportgroup']['errorSubscriptionCreate'], $dataoutput['msg'], $from_id, $username, $marzban_list_get['name_panel']);
@@ -4176,7 +4161,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     }
     $affiliatescommission = select("affiliates", "*", null, null, "select");
     $marzbanporsant_one_buy = $affiliatescommission;
-    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE name_product != :name_product  AND id_user = :id_user AND Status != 'Unpaid'");
+    $stmt = $pdo->prepare("SELECT * FROM invoice WHERE name_product != :name_product  AND id_user = :id_user AND Status NOT IN ('unpaid','Unsuccessful','failed','review','processing')");
     $stmt->bindParam(':id_user', $from_id);
     $stmt->bindParam(':name_product', $textbotlang['common']['labels']['testServiceName']);
     $stmt->execute();
@@ -4684,7 +4669,18 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         if (rowExists("invoice", "id_invoice", $randomString)) {
             $randomString = $random_number . $randomString;
         }
-        $dataoutput = $ManagePanel->createUser($marzban_list_get['name_panel'], $info_product['code_product'], $username_acc, $datac);
+        $dataoutput = paidPanelResult(fn() => $ManagePanel->createUser($marzban_list_get['name_panel'], $info_product['code_product'], $username_acc, $datac), $username_acc);
+        if (!empty($dataoutput['outcome_unknown'])) {
+            $pdo->beginTransaction();
+            $s = $pdo->prepare("INSERT INTO invoice (id_user,id_invoice,username,time_sell,Service_location,name_product,price_product,Volume,Service_time,Status,notifctions) VALUES (?,?,?,?,?,?,?,?,?,'review',?)");
+            $s->execute([$from_id,$randomString,$username_acc,$date,$marzban_list_get['name_panel'],$info_product['name_product'],$single_price,$info_product['Volume_constraint'],$info_product['Service_time'],$notifctions]);
+            // Return only the unattempted part of the batch.
+            addBalance($from_id, $single_price * max(0, intval($user['Processing_value_four']) - $i - 1));
+            $pdo->commit();
+            step('home', $from_id);
+            notifyPanelReview($from_id);
+            return;
+        }
         if ($dataoutput['username'] == null) {
             addBalance($from_id, $single_price * (intval($user['Processing_value_four']) - $i));
             $dataoutput['msg'] = json_encode($dataoutput['msg']);
@@ -6129,7 +6125,7 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
     }
     if (intval($extrapricevalue) <= 0) return;
     $DataUserOut = $ManagePanel->DataUser($location, $usernamepanel);
-    if (!isset($DataUserOut['data_limit'],$DataUserOut['expire']) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
+    if (!is_array($DataUserOut) || !array_key_exists('data_limit', $DataUserOut) || !array_key_exists('expire', $DataUserOut) || ($DataUserOut['status'] ?? '')==='Unsuccessful') {
         sendmessage($from_id,$textbotlang['users']['extend']['errorSupport'],null,'HTML');
         return;
     }
@@ -6141,8 +6137,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id,$textbotlang['users']['Balance']['notEnoughBalance'],null,'HTML');
         return;
     }
-    $extra_volume = $ManagePanel->extra_volume($usernamepanel, $marzban_list_get['code_panel'], $data_limit_new);
+    $extra_volume = paidPanelResult(fn() => $ManagePanel->extra_volume($usernamepanel, $marzban_list_get['code_panel'], $data_limit_new));
     if (!finishWalletOrder('service_other',$extraOrder,$from_id,$extra_volume)) throw new RuntimeException('Pending change needs review');
+    if (!empty($extra_volume['outcome_unknown'])) {
+        step('home', $from_id);
+        notifyPanelReview($from_id);
+        return;
+    }
     if ($extra_volume['status'] == false) {
         $extra_volume['msg'] = json_encode($extra_volume['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorExtraVolume2'], $location, $usernamepanel, $extra_volume['msg']);
@@ -6803,8 +6804,13 @@ if ($text == "/start" || $datain == "start" || $text == "start") {
         sendmessage($from_id, $textbotlang['users']['Balance']['notEnoughBalance'], null, 'HTML');
         return;
     }
-    $extend = $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $usernamePanelExtends, $prodcut['code_product'], $marzban_list_get['code_panel']);
+    $extend = paidPanelResult(fn() => $ManagePanel->extend($marzban_list_get['Methodextend'], $prodcut['Volume_constraint'], $prodcut['Service_time'], $usernamePanelExtends, $prodcut['code_product'], $marzban_list_get['code_panel']));
     if (!finishWalletOrder('service_other',$renewalOrder,$from_id,$extend)) throw new RuntimeException('Pending renewal needs review');
+    if (!empty($extend['outcome_unknown'])) {
+        step('home', $from_id);
+        notifyPanelReview($from_id);
+        return;
+    }
     if ($extend['status'] == false) {
         $extend['msg'] = json_encode($extend['msg']);
         $textreports = sprintf($textbotlang['Admin']['reportgroup']['errorRenewService2'], $marzban_list_get['name_panel'], $usernamePanelExtends, $extend['msg']);

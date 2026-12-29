@@ -22,3 +22,6 @@ while ($result = $stmt->fetch(PDO::FETCH_ASSOC)) {
     }
 }
 expireAbandonedDiscountOrders($cutoff);
+
+require_once __DIR__ . '/../db/recovery.php';
+mirzaReviewStalledDeliveries();

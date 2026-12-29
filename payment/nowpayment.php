@@ -15,6 +15,10 @@ $data = json_decode(file_get_contents("php://input"), true);
 if (($data['payment_status'] ?? null) === 'finished' && is_scalar($data['payment_id'] ?? null)
     && ctype_digit((string) $data['payment_id'])) {
     $pay = StatusPayment($data['payment_id']);
+    if (!isset($pay['payment_status'])) {
+        http_response_code(503);
+        return;
+    }
     if (($pay['payment_status'] ?? null) !== 'finished'
         || !is_scalar($pay['payment_id'] ?? null) || (string) $pay['payment_id'] !== (string) $data['payment_id']
         || !is_string($pay['order_id'] ?? null)) {
@@ -28,15 +32,13 @@ if (($data['payment_status'] ?? null) === 'finished' && is_scalar($data['payment
                 return;
             }
         } catch (Throwable $error) {
+            http_response_code(500);
             error_log('[payment] Delivery exception for payment_report row ' . (int) $Payment_report['id']);
             return;
         }
-        $pricecashback = config_get('pay', "cashbacknowpayment");
+        $result = mirzaPaymentCashback($Payment_report);
         $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-        if ($pricecashback != "0") {
-            $result = ($Payment_report['price'] * $pricecashback) / 100;
-            addBalance($Balance_id['id'], $result);
-            $pricecashback = number_format($pricecashback);
+        if ($result > 0) {
             $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
             sendmessage($Balance_id['id'], $text_report, null, 'HTML');
         }

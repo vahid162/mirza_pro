@@ -1699,7 +1699,7 @@ elseif ($datain == "systemsms") {
         sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewReceiptsFirst'], null, 'HTML');
         return;
     }
-    if (!$Payment_report || !ReceiptReview::claim($Payment_report)) {
+    if (!$Payment_report || !ReceiptReview::claim($Payment_report, manual: true)) {
         telegram('answerCallbackQuery', [
             'callback_query_id' => $callback_query_id,
             'text' => $textbotlang['Admin']['Payment']['reviewedPayment'],
@@ -4027,7 +4027,7 @@ elseif ($datain == "systemsms") {
     $entry = sprintf($textbotlang['Admin']['Payment']['manualAddLog'], number_format($receiptPrice), $balanceusers, 'admin=' . $from_id);
     if ($amount === (int) $receiptPrice) {
         $Confirm_pay = null;
-        if (!ReceiptReview::claim($Payment_report, $entry) || !DirectPayment($Payment_report['id_order'])) {
+        if (!ReceiptReview::claim($Payment_report, $entry, manual: true) || !DirectPayment($Payment_report['id_order'])) {
             step('home', $from_id);
             sendmessage($from_id, $textbotlang['Admin']['Payment']['reviewedPayment'], $keyboardadmin, 'HTML');
             return;

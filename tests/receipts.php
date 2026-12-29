@@ -188,11 +188,56 @@ foreach (['admin','auto','exact'] as $mode) {
 setupFixture();
 $delivery = false;
 cronAction();
-check(!$reports && !$messages && wallet() === 100 && receipt()['payment_Status'] === 'processing', 'No premature cashback or success');
+check(!$reports && !$messages && wallet() === 155 && receipt()['payment_Status'] === 'paid', 'Deposit and reward survive interruption before notification');
+cronAction();
+adminAction('Confirm_pay_test');
+check(count($claims) === 1 && wallet() === 155 && !$messages, 'Interrupted notification does not cause another credit');
+setupFixture();
+$before = ReceiptReview::waiting('test');
+$pdo->exec("CREATE TRIGGER reject_reward BEFORE UPDATE OF Balance ON user WHEN NEW.Balance > 150 BEGIN SELECT RAISE(FAIL,'denied'); END");
+check(!ReceiptReview::claim($before, 'auto-confirm') && wallet() === 100 && receipt()['payment_Status'] === 'waiting'
+    && receipt()['dec_not_confirmed'] === 'history', 'Failed reward rolls back note, principal and receipt');
+$pdo->exec('DROP TRIGGER reject_reward');
+check(ReceiptReview::claim($before,'auto-confirm') && wallet() === 155 && receipt()['payment_Status'] === 'paid'
+    && receipt()['dec_not_confirmed'] === "history\nauto-confirm", 'Safe retry after rollback');
 setupFixture();
 $auto = false;
 cronAction();
 check(!$claims && wallet() === 100, 'Autoconfirm exclusions');
+foreach (['cart to cart','arze digital offline'] as $offline) {
+    setupFixture();
+    update('payment_report','id_invoice','0|0','id',1);
+    update('payment_report','Payment_Method',$offline,'id',1);
+    $legacy = ReceiptReview::waiting('test');
+    check($legacy && !$legacy['linked'], 'Legacy deposit visible to reviewer');
+    cronAction();
+    check(receipt()['payment_Status']==='waiting' && !$claims && wallet()===100, 'Never auto-confirm a legacy deposit');
+    adminAction('Confirm_pay_test');
+    adminAction('Confirm_pay_test');
+    cronAction();
+    check(receipt()['payment_Status']==='paid' && count($claims)===1 && wallet()===155, 'Explicit approval credits once');
+    setupFixture();
+    update('payment_report','id_invoice','0|0','id',1);
+    update('payment_report','Payment_Method',$offline,'id',1);
+    adminAction('reject_pay_test');
+    check(receipt()['payment_Status']==='reject' && !$claims && wallet()===100, 'Manual rejection does not credit');
+}
+setupFixture();
+update('payment_report','id_invoice','0|0','id',1);
+$before = ReceiptReview::waiting('test');
+update('payment_report','id_invoice',null,'id',1);
+check(!ReceiptReview::claim($before, manual:true) && wallet()===100, 'Changed reference invalidates a prior decision');
+foreach (['0|1','0|0 ','0|0|','|0','getconfigafterpay|missing','getextenduser|missing'] as $bad) {
+    setupFixture();
+    update('payment_report','id_invoice',$bad,'id',1);
+    adminAction('Confirm_pay_test');
+    cronAction();
+    check(!ReceiptReview::waiting('test') && !$claims && wallet()===100, 'Unknown payment reference stays blocked');
+}
+setupFixture();
+update('payment_report','id_invoice','0|0','id',1);
+$pdo->exec("INSERT INTO invoice VALUES ('a','7','test','unpaid','sample','50')");
+check(!ReceiptReview::waiting('test') && wallet()===100, 'Linked purchase cannot use legacy deposit fallback');
 $optimize = segment($admin, '} elseif ($datain == "optimizebot"', '} elseif ($datain == "setlowbalancealert"');
 check(!preg_match('/DELETE FROM (invoice|payment_report|service_other)|OPTIMIZE TABLE/i', $optimize), 'Preserve operational and financial history');
 foreach (glob($root . '/lang/*.php') as $path) {

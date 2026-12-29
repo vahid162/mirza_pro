@@ -110,4 +110,26 @@ check(str_contains(file_get_contents("$root/install/index.php"), "'secret_token'
 foreach (['function.php', 'install/index.php', 'table.php', 'install.sh'] as $path) {
     check(!str_contains(file_get_contents("$root/$path"), '?secret='), "Query credential in $path");
 }
+// Exercise the real entry-point guard with an already-seen update ID.
+$entry = file_get_contents("$root/index.php");
+$part = substr($entry, strpos($entry, '$isStarSettlement ='), strpos($entry, "require_once 'jdf.php'") - strpos($entry, '$isStarSettlement ='));
+check(str_contains($part, 'isDuplicateUpdate($update_id)'), 'Missing cache guard');
+$part = str_replace(['isDuplicateUpdate($update_id)', 'exit;'], ['true', 'return false;'], $part);
+$passes = static function (array $webhookUpdate) use ($part): bool {
+    return eval($part . 'return true;');
+};
+check(!$passes(['message'=>['text'=>'ordinary']]), 'Ordinary replay passed cache');
+check($passes(['message'=>['successful_payment'=>['currency'=>'XTR']]]), 'Star retry skipped durable settlement');
+$part = substr($entry, strpos($entry, 'if ((int) $userLock'), strpos($entry, 'if (isset($update[\'pre_checkout_query\']))') - strpos($entry, 'if ((int) $userLock'));
+check(str_contains($part,'$isStarSettlement'), 'Lock timeout guard missing');
+$busy = static function () use ($part) {
+    $isStarSettlement = true;
+    $callback_query_id = null;
+    eval(str_replace('$userLock->fetchColumn()', '0', $part));
+};
+$busy();
+check(http_response_code() === 503, 'Star lock timeout acknowledged');
+http_response_code(200);
+$now = file_get_contents("$root/payment/nowpayment.php");
+check(str_contains($now, 'http_response_code(503)') && str_contains($now, 'http_response_code(500)'), 'Provider verification/settlement errors acknowledged');
 echo "webhook-auth: PASS ($checks checks)\n";

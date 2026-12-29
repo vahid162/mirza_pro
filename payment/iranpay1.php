@@ -75,12 +75,9 @@ if (in_array($StatusPayment, [100, '100'], true)) {
                 http_response_code(500);
                 return;
             }
-            $pricecashback = config_get('pay', "chashbackiranpay1");
+            $result = mirzaPaymentCashback($Payment_report);
             $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-            if ($pricecashback != "0") {
-                $result = ($Payment_report['price'] * $pricecashback) / 100;
-                addBalance($Balance_id['id'], $result);
-                $pricecashback = number_format($pricecashback);
+            if ($result > 0) {
                 $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
                 sendmessage($Balance_id['id'], $text_report, null, 'HTML');
             }

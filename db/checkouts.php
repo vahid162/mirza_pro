@@ -164,7 +164,9 @@ function finishWalletOrder(string $kind, $id, $owner, array $outcome): bool
         $rows = $s->fetchAll(PDO::FETCH_ASSOC);
         if (count($rows)!==1) return false;
         $ok = ($outcome['status'] ?? false)===true;
-        $state = !empty($outcome['outcome_unknown']) ? 'review' :
+        $ambiguous = !empty($outcome['outcome_unknown']) || !is_bool($outcome['status'] ?? null)
+            || (!$ok && !empty($outcome['username']));
+        $state = $ambiguous ? 'review' :
             ($ok ? ($invoice?'active':'paid') : ($invoice?'Unsuccessful':'failed'));
         if (!$ok && $state!=='review') {
             addBalance($owner,$rows[0][$price]);

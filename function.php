@@ -1150,18 +1150,60 @@ function claimPaymentPaid($order_id, string $method, $ownerId = null, string $ex
         }
         // Verify against the same snapshot used for the provider call.
         if ($verified !== null) {
-            foreach (['id', 'id_order', 'id_user', 'price', 'Payment_Method', 'dec_not_confirmed'] as $field) {
-                if ($row[$field] !== $verified[$field]) {
+            foreach (['id', 'id_order', 'id_user', 'price', 'Payment_Method', 'dec_not_confirmed', 'id_invoice'] as $field) {
+                if (($row[$field] ?? null) !== ($verified[$field] ?? null)) {
                     return false;
                 }
             }
         }
-        mirzaPaymentTransition($row, 'processing');
+        // The locked payment's primary key and original state guard the
+        // deposit, reward and terminal status in one transaction. Only
+        // a service order needs a separate delivery step.
+        $ctx = mirzaSettlementContext($row);
+        if (!$ctx) {
+            mirzaPaymentTransition($row, 'review');
+        } elseif ($ctx['type'] !== 'topup') {
+            mirzaPaymentTransition($row, 'processing');
+        } else {
+            addBalance($row['id_user'], $ctx['paid']);
+            $reward = mirzaPaymentCashback($row);
+            if ($reward > 0) addBalance($row['id_user'], $reward);
+            mirzaPaymentTransition($row, 'paid');
+            mirzaTopupNotice($row, $ctx);
+        }
         return true;
     });
 }
 
-function DirectPayment($order_id, $image = 'images.jpg'): bool
+// Only an explicit rejection is safe to refund after a remote write.
+function paidPanelResult(callable $write, ?string $expectedUser = null): array
+{
+    try {
+        $result = $write();
+        if (is_array($result) && empty($result['outcome_unknown'])) {
+            $status = $result['status'] ?? null;
+            if ($expectedUser === null && is_bool($status) && ($status || empty($result['username']))) return $result + ['msg' => $status ? 'ok' : 'rejected'];
+            if ($expectedUser !== null) {
+                if (in_array($status, [true, 'successful'], true) && ($result['username'] ?? null) === $expectedUser) return $result;
+                if (in_array($status, [false, 'Unsuccessful'], true) && empty($result['username'])) {
+                    return $result + ['username' => null, 'msg' => 'rejected'];
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // A timeout or exception cannot tell us whether the panel committed the write.
+    }
+    return ['status' => false, 'outcome_unknown' => true, 'msg' => 'panel_review'];
+}
+
+function notifyPanelReview($userId): void
+{
+    global $keyboard;
+    error_log('[payment] Manual review required for a panel operation');
+    sendmessage($userId, 'پاسخ قطعی از پنل دریافت نشد. سفارش برای بررسی ثبت شد. لطفاً سفارش را تکرار نکنید و با پشتیبانی تماس بگیرید.', $keyboard, 'HTML');
+}
+
+function DirectPayment($order_id, $image = __DIR__ . '/images.jpg'): bool
 {
     global $pdo, $ManagePanel, $textbotlang, $keyboardextendfnished, $keyboard, $Confirm_pay, $from_id, $message_id;
     if ($pdo->inTransaction()) {
@@ -1277,7 +1319,7 @@ function DirectPayment($order_id, $image = 'images.jpg'): bool
         }
         $affiliatescommission = select("affiliates", "*", null, null, "select");
         $marzbanporsant_one_buy = select("affiliates", "*", null, null, "select");
-        $stmt = $pdo->prepare("SELECT * FROM invoice WHERE name_product != :name_product  AND id_user = :id_user AND Status != 'Unpaid'");
+        $stmt = $pdo->prepare("SELECT * FROM invoice WHERE name_product != :name_product  AND id_user = :id_user AND Status NOT IN ('unpaid','Unsuccessful','failed','review','processing')");
         $stmt->bindParam(':id_user', $Balance_id['id']);
         $stmt->bindParam(':name_product', $textbotlang['common']['labels']['testServiceName']);
         $stmt->execute();
@@ -2454,40 +2496,138 @@ function usernameMethodKey($value, $default = 'numericIdRandom')
 }
 function createqrcode($contents)
 {
-    $contents = (string) $contents;
-    if ($contents === '') {
+    // At level H, version 40 holds 1276 data codewords. With UTF-8 ECI,
+    // mode, length and the encoder's extra byte, 1271 payload bytes fit.
+    if (!is_string($contents) || $contents === '' || strlen($contents) > 1271
+        || !mb_check_encoding($contents, 'UTF-8')) {
         return null;
     }
-    if (!mb_check_encoding($contents, 'UTF-8')) {
-        $contents = mb_convert_encoding($contents, 'UTF-8', 'UTF-8');
-        if ($contents === false || $contents === '') {
-            return null;
-        }
-    }
-    $builder = new Builder(
-        writer: new PngWriter(),
-        writerOptions: [],
-        data: $contents,
-        encoding: new Encoding('UTF-8'),
-        errorCorrectionLevel: ErrorCorrectionLevel::High,
-        size: 500,
-        margin: 10,
-    );
-
     try {
-        return $builder->build();
-    } catch (\Throwable $e) {
-        error_log('createqrcode failed: ' . $e->getCode());
+        return (new Builder(
+            writer: new PngWriter(),
+            writerOptions: [],
+            data: $contents,
+            encoding: new Encoding('UTF-8'),
+            errorCorrectionLevel: ErrorCorrectionLevel::High,
+            size: 500,
+            margin: 10,
+        ))->build();
+    } catch (Throwable $e) {
+        error_log('QR generation unavailable');
         return null;
     }
 }
-function qrTempPath($filename)
+
+function qrPhotoData($qr, string $background): string
 {
-    $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'mirzabot_qr';
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-        $dir = sys_get_temp_dir();
+    // CLI and payment callbacks can run from different working directories.
+    if (in_array($background, ['images.jpg', '../images.jpg'], true)) {
+        $background = __DIR__ . '/images.jpg';
     }
-    return rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . ltrim($filename, DIRECTORY_SEPARATOR);
+    $png = $qr->getString();
+    if (!is_file($background) || !is_readable($background)) {
+        return $png;
+    }
+    $base = @imagecreatefromjpeg($background);
+    $code = @imagecreatefromstring($png);
+    if (!$base || !$code || imagesx($base) < imagesx($code) || imagesy($base) < imagesy($code)) {
+        return $png;
+    }
+    $x = intdiv(imagesx($base) - imagesx($code), 2);
+    $y = intdiv(imagesy($base) - imagesy($code), 2);
+    if (!imagecopy($base, $code, $x, $y, 0, 0, imagesx($code), imagesy($code))) {
+        return $png;
+    }
+    ob_start();
+    try {
+        return imagepng($base) ? (string) ob_get_contents() : $png;
+    } finally {
+        ob_end_clean();
+    }
+}
+
+function qrEscape(string $text): string
+{
+    return htmlspecialchars($text, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function qrTextUnits(string $text): int
+{
+    return intdiv(strlen(mb_convert_encoding($text, 'UTF-16LE', 'UTF-8')), 2);
+}
+
+function sendConfigText($chatId, string $caption, $keyboard, string $payload = ''): void
+{
+    if (isTelegramChatIdEmpty($chatId)) return;
+    if ($payload !== '') {
+        $escaped = qrEscape($payload);
+        if (!str_contains($caption, $escaped)) {
+            $caption = str_contains($caption, $payload)
+                ? str_replace($payload, $escaped, $caption)
+                : trim($caption . "\n<code>" . $escaped . '</code>');
+        }
+    }
+    if ($caption === '') return;
+    $base = ['chat_id' => $chatId, 'reply_markup' => $keyboard];
+    // Keep a long configuration intact. Splitting a link or its HTML tags breaks import.
+    if (qrTextUnits($caption) > 4096) {
+        $plain = html_entity_decode(strip_tags($caption), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        telegram('senddocument', $base + ['document' => new CURLStringFile($plain, 'subscription.txt', 'text/plain')]);
+        return;
+    }
+    telegram('sendmessage', $base + [
+        'text' => $caption,
+        'parse_mode' => 'HTML',
+        'link_preview_options' => '{"is_disabled":true}',
+    ]);
+}
+
+function sendQrOrText($chatId, $payload, string $caption, $keyboard = null, string $image = __DIR__ . '/images.jpg'): void
+{
+    if (isTelegramChatIdEmpty($chatId)) return;
+    if (!is_string($payload) || $payload === '' || !mb_check_encoding($payload, 'UTF-8')) {
+        sendConfigText($chatId, $caption, $keyboard);
+        return;
+    }
+    if (!str_contains($caption, qrEscape($payload))) {
+        $caption = str_replace($payload, qrEscape($payload), $caption);
+    }
+    $qr = qrTextUnits($caption) <= 1024 ? createqrcode($payload) : null;
+    if ($qr === null) {
+        sendConfigText($chatId, $caption, $keyboard, $payload);
+        return;
+    }
+    try {
+        $photo = new CURLStringFile(qrPhotoData($qr, $image), 'subscription.png', 'image/png');
+    } catch (Throwable $e) {
+        sendConfigText($chatId, $caption, $keyboard, $payload);
+        return;
+    }
+    $response = telegram('sendphoto', [
+        'chat_id' => $chatId,
+        'photo' => $photo,
+        'reply_markup' => $keyboard,
+        'caption' => $caption,
+        'parse_mode' => 'HTML',
+    ]);
+    // A timeout or invalid upstream response can follow a successful delivery.
+    // Retry as text only after Telegram explicitly rejects the media.
+    if (($response['ok'] ?? null) === false && ($response['error_code'] ?? null) === 400) {
+        sendConfigText($chatId, $caption, $keyboard, $payload);
+    }
+}
+
+function sendConfigFile($chatId, string $data, string $caption, $keyboard, string $fileName): void
+{
+    if (isTelegramChatIdEmpty($chatId) || $data === '') return;
+    $name = substr(preg_replace('/[^A-Za-z0-9_-]/', '', $fileName), 0, 48) ?: 'wireguard';
+    telegram('senddocument', [
+        'chat_id' => $chatId,
+        'document' => new CURLStringFile($data, $name . '.conf', 'text/plain'),
+        'reply_markup' => $keyboard,
+        'caption' => $caption,
+        'parse_mode' => 'HTML',
+    ]);
 }
 function sanitize_recursive(array $data): array
 {
@@ -2551,7 +2691,7 @@ function isBase64($string)
     $decoded = base64_decode($string, true);
     return $decoded !== false && base64_encode($decoded) === $string;
 }
-function sendMessageService($panel_info, $config, $sub_link, $username_service, $reply_markup, $caption, $invoice_id, $user_id = null, $image = 'images.jpg', $wireguard = [])
+function sendMessageService($panel_info, $config, $sub_link, $username_service, $reply_markup, $caption, $invoice_id, $user_id = null, $image = __DIR__ . '/images.jpg', $wireguard = [])
 {
     global $setting, $from_id, $textbotlang;
     if (!check_active_btn($setting['keyboardmain'], "text_help"))
@@ -2560,52 +2700,22 @@ function sendMessageService($panel_info, $config, $sub_link, $username_service, 
     if (isTelegramChatIdEmpty($user_id)) {
         return;
     }
-    $STATUS_SEND_MESSAGE_PHOTO = $panel_info['config'] == "onconfig" && (is_array($config) ? count($config) : 0) != 1 ? false : true;
-    $out_put_qrcode = "";
-    if ($panel_info['sublink'] == "onsublink" && $panel_info['config']) {
-        $out_put_qrcode = $sub_link;
-    } elseif ($panel_info['sublink'] == "onsublink") {
-        $out_put_qrcode = $sub_link;
-    } elseif ($panel_info['config'] == "onconfig") {
-        $out_put_qrcode = $config[0];
-    }
-    if ($STATUS_SEND_MESSAGE_PHOTO) {
-        if ($panel_info['type'] == "WGDashboard") {
-            $urlimage = qrTempPath("{$panel_info['inboundid']}_{$invoice_id}.conf");
-            if (@file_put_contents($urlimage, $sub_link) === false) {
-                sendmessage($user_id, $caption, $reply_markup, 'HTML');
-            } else {
-                telegram('senddocument', [
-                    'chat_id' => $user_id,
-                    'document' => new CURLFile($urlimage),
-                    'reply_markup' => $reply_markup,
-                    'caption' => $caption,
-                    'parse_mode' => "HTML",
-                ]);
-                @unlink($urlimage);
-            }
-        } else {
-            $urlimage = qrTempPath("$user_id$invoice_id.png");
-            $qrCode = createqrcode($out_put_qrcode);
-            $photoSent = false;
-            if ($qrCode !== null && @file_put_contents($urlimage, $qrCode->getString()) !== false) {
-                addBackgroundImage($urlimage, $qrCode, $image);
-                $response = telegram('sendphoto', [
-                    'chat_id' => $user_id,
-                    'photo' => new CURLFile($urlimage),
-                    'reply_markup' => $reply_markup,
-                    'caption' => $caption,
-                    'parse_mode' => "HTML",
-                ]);
-                $photoSent = is_array($response) && !empty($response['ok']);
-                @unlink($urlimage);
-            }
-            if (!$photoSent) {
-                sendmessage($user_id, $caption, $reply_markup, 'HTML');
+    $showConfig = ($panel_info['config'] ?? '') === 'onconfig';
+    $links = is_array($config) ? array_values(array_filter($config, 'is_string')) : [];
+    if ($showConfig) {
+        foreach ($links as $link) {
+            if ($link !== '' && !str_contains($caption, qrEscape($link))) {
+                $caption = str_replace($link, qrEscape($link), $caption);
             }
         }
+    }
+    if ($showConfig && count($links) !== 1) {
+        sendConfigText($user_id, $caption, $reply_markup);
+    } elseif ($panel_info['type'] === 'WGDashboard') {
+        sendConfigFile($user_id, (string) $sub_link, $caption, $reply_markup, "{$panel_info['inboundid']}_{$invoice_id}");
     } else {
-        sendmessage($user_id, $caption, $reply_markup, 'HTML');
+        $payload = ($panel_info['sublink'] ?? '') === 'onsublink' ? $sub_link : ($showConfig ? $links[0] : '');
+        sendQrOrText($user_id, $payload, $caption, $reply_markup, $image);
     }
     if ($panel_info['config'] == "onconfig" && $setting['status_keyboard_config'] == "1") {
         if (is_array($config)) {
@@ -2645,17 +2755,8 @@ function sendWireguardFiles($user_id, $links, $username)
         $conf .= "AllowedIPs = " . ($query['allowedips'] ?? '0.0.0.0/0, ::/0') . "\n";
         $conf .= "Endpoint = $endpoint\n";
         $conf .= "PersistentKeepalive = " . ($query['keepalive'] ?? ($query['persistentkeepalive'] ?? '25')) . "\n";
-        $fileName = (substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) $username), 0, 12) ?: 'wireguard') . (count($wireguardLinks) > 1 ? "_" . ($index + 1) : "") . ".conf";
-        $filePath = qrTempPath(bin2hex(random_bytes(6)) . ".conf");
-        if (@file_put_contents($filePath, $conf) === false) {
-            continue;
-        }
-        telegram('sendDocument', [
-            'chat_id' => $user_id,
-            'document' => new CURLFile($filePath, 'text/plain', $fileName),
-            'caption' => $textbotlang['users']['status']['wireguardFile'],
-        ]);
-        @unlink($filePath);
+        $fileName = (substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) $username), 0, 12) ?: 'wireguard') . (count($wireguardLinks) > 1 ? "_" . ($index + 1) : "");
+        sendConfigFile($user_id, $conf, $textbotlang['users']['status']['wireguardFile'], null, $fileName);
     }
 }
 function isValidInvitationCode($setting, $fromId, $verfy_status)

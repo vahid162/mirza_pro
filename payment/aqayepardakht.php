@@ -69,15 +69,12 @@ if (curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200 && in_array($result->code ?? n
             http_response_code(500);
             return;
         }
-        $pricecashback = config_get('pay', "chashbackaqaypardokht");
+        $result = mirzaPaymentCashback($Payment_report);
         $__q16 = $pdo->prepare("SELECT * FROM user WHERE id = ? LIMIT 1");
         $__q16->bindValue(1, $Payment_report['id_user'], PDO::PARAM_STR);
         $__q16->execute();
         $Balance_id = $__q16->fetch(PDO::FETCH_ASSOC);
-        if($pricecashback != "0"){
-            $result = ($Payment_report['price'] * $pricecashback) / 100;
-            addBalance($Balance_id['id'], $result);
-            $pricecashback =  number_format($pricecashback);
+        if ($result > 0) {
             $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result);
             sendmessage($Balance_id['id'], $text_report, null, 'HTML');
         }

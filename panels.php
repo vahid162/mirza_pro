@@ -213,7 +213,7 @@ class ManagePanel
     {
         if (!is_array($result)) return ['status'=>false, 'outcome_unknown'=>true, 'msg'=>'Invalid response'];
         if (!in_array($result['status'] ?? null, [true,'successful'], true) || !empty($result['outcome_unknown'])) {
-            $result['outcome_unknown'] = $reset || !empty($result['outcome_unknown']) || !isset($result['status']);
+            $result['outcome_unknown'] = $reset || !empty($result['outcome_unknown']) || !in_array($result['status'] ?? null, [false, 'Unsuccessful'], true);
             $result['status'] = false;
             $result['msg'] ??= 'Service change unsuccessful';
             return $result;
@@ -222,7 +222,7 @@ class ManagePanel
         if (!$invoice) return $result;
         global $pdo;
         $info = $panel['type']==='WGDashboard' ? '' : ',user_info=NULL';
-        $s = $pdo->prepare("UPDATE invoice SET notifctions=?,uuid=NULL,Status='active'$info WHERE id_invoice=? AND username=? AND Service_location=?");
+        $s = $pdo->prepare("UPDATE invoice SET notifctions=?,uuid=NULL,Status='active'$info WHERE id_invoice=? AND username=? AND Service_location=? AND Status NOT IN ('processing','review')");
         $s->execute([$flags,$invoice['id_invoice'],$invoice['username'],$panel['name_panel']]);
         clearSelectCache('invoice');
         return $result;
@@ -234,7 +234,8 @@ class ManagePanel
         $invoice = select("invoice", "*", "username", $username, "select");
         if ($code_product == "custom_volume")
             $product = true;
-        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false || $product == false) {
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+            || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false || $product == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
@@ -322,13 +323,14 @@ class ManagePanel
     {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+            || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
             );
         }
-        $notif_value = json_decode($invoice['notifctions'], true);
+        $notif_value = json_decode($invoice['notifctions'] ?? '{}', true);
         $notifctions = json_encode(array(
             'volume' => false,
             'time' => $notif_value['time'] ?? false,
@@ -354,13 +356,14 @@ class ManagePanel
     {
         $panel = select("marzban_panel", "*", "code_panel", $code_panel, "select");
         $invoice = select("invoice", "*", "username", $username_account, "select");
-        if (($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
+        if (in_array($invoice['Status'] ?? null, ['processing', 'review'], true)
+            || ($invoice && ($invoice['Service_location'] ?? '') !== ($panel['name_panel'] ?? null)) || $panel == false) {
             return array(
                 'status' => false,
                 'msg' => 'data not found'
             );
         }
-        $notif_value = json_decode($invoice['notifctions'], true);
+        $notif_value = json_decode($invoice['notifctions'] ?? '{}', true);
         $notifctions = json_encode(array(
             'volume' => $notif_value['volume'] ?? false,
             'time' => false,
@@ -462,13 +465,17 @@ final class LocationTransfer
 
     private static function validAccount(mixed $account, string $username): bool
     {
-        if (($account['status'] ?? '') !== 'active' || ($account['username'] ?? '') !== $username) return false;
+        if (!is_array($account) || ($account['status'] ?? '') !== 'active' || ($account['username'] ?? '') !== $username
+            || !empty($account['outcome_unknown'])) return false;
         foreach (['used_traffic', 'data_limit', 'expire'] as $field) {
             if (!array_key_exists($field, $account)) return false;
             $value = $account[$field];
             if ($field !== 'used_traffic' && $value === null) continue;
             if (!is_numeric($value) || $value < 0 || $value >= PHP_INT_MAX || (int) $value != $value) return false;
         }
+        // A one-time quota cannot reproduce recurring resets. Only unlimited plans can omit the policy.
+        $reset = $account['data_limit_reset'] ?? ($account['data_limit'] ? null : 'no_reset');
+        if ($reset !== 'no_reset') return false;
         return (!$account['expire'] || $account['expire'] > time())
             && (!$account['data_limit'] || $account['data_limit'] > $account['used_traffic']);
     }
@@ -502,6 +509,10 @@ final class LocationTransfer
         global $pdo;
         $name = $invoice['username'];
         if (!self::validAccount($account, $name)) return ['error' => 'invalid_source'];
+        // These drivers do not expose the reset policy on readback.
+        if ($account['data_limit'] && in_array($target['type'], ['marzneshin', 'hiddify'], true)) {
+            return ['error' => 'invalid_target'];
+        }
         $remaining = $account['data_limit'] ? (int) $account['data_limit'] - (int) $account['used_traffic'] : 0;
         $data = ['expire' => (int) $account['expire'], 'data_limit' => $remaining,
             'from_id' => $user['id'], 'username' => $telegramName, 'type' => 'location_transfer'];
@@ -523,7 +534,8 @@ final class LocationTransfer
             }
             $pending = $pdo->prepare("SELECT id FROM service_other WHERE id_user=? AND username=?
                 AND ((type='location_transfer' AND (status='pending' OR output='destination_review'))
-                OR (type='change_location' AND output='source_cleanup_pending')) LIMIT 1");
+                OR (type='change_location' AND output='source_cleanup_pending')
+                OR (type IN ('extend_user','extra_user','extra_time_user') AND status IN ('processing','review'))) LIMIT 1");
             $pending->execute([$user['id'], $name]);
             if ($existing = $pending->fetchColumn()) {
                 $pdo->rollBack();
@@ -554,7 +566,14 @@ final class LocationTransfer
             }
             $verified = $manager->DataUser($target['name_panel'], $name);
             if (!self::validAccount($verified, $name) || (int) $verified['data_limit'] !== $remaining
-                || (int) $verified['expire'] !== $data['expire']) {
+                || (int) $verified['used_traffic'] !== 0 || (int) $verified['expire'] !== $data['expire']) {
+                throw new RuntimeException();
+            }
+            // Renewal or a quota change during provisioning invalidates the destination.
+            $current = $manager->DataUser($source['name_panel'], $name);
+            if (!self::validAccount($current, $name) || (int) $current['expire'] !== $data['expire']
+                || (int) $current['data_limit'] !== (int) $account['data_limit']
+                || ($remaining && (int) $current['used_traffic'] !== (int) $account['used_traffic'])) {
                 throw new RuntimeException();
             }
 

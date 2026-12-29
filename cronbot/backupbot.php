@@ -178,26 +178,17 @@ if ($botlist) {
 }
 
 $backup_file_name = 'backup_' . date("Y-m-d") . '.sql';
-$dbhost = empty($dbhost) ? "localhost" : $dbhost;
+// Use the very same database connection as this cron run. An external
+// mysqldump without the configured port could contact a different server.
 $isDumped = false;
-
-if (isExecAvailable()) {
-    $command = 'mysqldump -h ' . escapeshellarg($dbhost)
-        . ' -u ' . escapeshellarg($usernamedb)
-        . ' -p' . escapeshellarg($passworddb)
-        . ' --no-tablespaces --ssl-mode=DISABLED ' . escapeshellarg($dbname)
-        . ' > ' . escapeshellarg($backup_file_name) . ' 2>/dev/null';
-    $output = [];
-    $return_var = 0;
-    exec($command, $output, $return_var);
-    $isDumped = $return_var === 0 && is_file($backup_file_name) && filesize($backup_file_name) > 0;
-    if (!$isDumped) {
-        @unlink($backup_file_name);
+if (!$pdo->inTransaction()) {
+    $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    $pdo->beginTransaction();
+    try {
+        $isDumped = backupDumpDatabaseWithPdo($pdo, $backup_file_name);
+    } finally {
+        $pdo->rollBack(); // read-only snapshot
     }
-}
-
-if (!$isDumped) {
-    $isDumped = backupDumpDatabaseWithPdo($pdo, $backup_file_name);
 }
 
 if (!$isDumped) {

@@ -62,17 +62,14 @@ while ($Payment_report = ($list_service)->fetch(PDO::FETCH_ASSOC)) {
             continue;
         if (!DirectPayment($Payment_report['id_order'], "../images.jpg"))
             continue;
-        $pricecashback = config_get('pay', "chashbackplisio");
+        $result = mirzaPaymentCashback($Payment_report);
         $__q18 = $pdo->prepare("SELECT * FROM user WHERE id = ? LIMIT 1");
         $__q18->bindValue(1, $Payment_report['id_user'], PDO::PARAM_STR);
         $__q18->execute();
         $Balance_id = $__q18->fetch(PDO::FETCH_ASSOC);
         if (!$Balance_id)
             continue;
-        if (is_numeric($pricecashback) && $pricecashback > 0 && $pricecashback <= 100) {
-            $result = ($Payment_report['price'] * $pricecashback) / 100;
-            addBalance($Balance_id['id'], $result);
-            $pricecashback = number_format($pricecashback);
+        if ($result > 0) {
             $text_report = sprintf($textbotlang['users']['Balance']['giftDepositPlisio'], $result);
             sendmessage($Balance_id['id'], $text_report, null, 'HTML');
         }

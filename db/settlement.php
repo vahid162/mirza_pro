@@ -1,7 +1,7 @@
 <?php
 
-// Settlement uses existing status columns. A crash in processing (verified) or
-// fulfilling (wallet reserved, panel outcome unknown) requires manual review.
+// Top-ups settle directly to paid. Service orders in processing (verified) or
+// fulfilling (wallet reserved, panel outcome unknown) require review after a crash.
 // Neither state can be claimed again by a callback, admin or cron worker.
 function mirzaSettlementTransaction(callable $work)
 {
@@ -115,6 +115,15 @@ function mirzaSettlementAmount($value): int
     return checkoutAmount($value) ?? 0;
 }
 
+// Pre-link wallet deposits used two zeroed checkout fields. Never interpret
+// any other legacy payload or a linked purchase as a deposit.
+function mirzaLegacyManualDeposit(array $payment): bool
+{
+    return ($payment['id_invoice'] ?? null) === '0|0'
+        && in_array($payment['Payment_Method'] ?? null, ['cart to cart', 'arze digital offline'], true)
+        && in_array($payment['payment_Status'] ?? null, ['waiting', 'processing'], true);
+}
+
 function mirzaPaymentTarget(array $payment, string $expected = 'unpaid'): ?array
 {
     $order = $payment['id_order'];
@@ -132,7 +141,7 @@ function mirzaPaymentTarget(array $payment, string $expected = 'unpaid'): ?array
     if (!$target) {
         // Older Variza callbacks identified a deposit by its slug. A missing
         // legacy service link must never turn a purchase into a wallet top-up.
-        if (!in_array($legacy, ['', 'none'], true) &&
+        if (!mirzaLegacyManualDeposit($payment) && !in_array($legacy, ['', 'none'], true) &&
             ($payment['Payment_Method'] !== 'variza' || str_contains($legacy, '|'))) {
             return null;
         }
@@ -187,7 +196,8 @@ function mirzaPaymentTransition(array $payment, string $next): void
     $stmt = $pdo->prepare("UPDATE payment_report SET payment_Status = ?, at_updated = ?
         WHERE id = ? AND id_order = ? AND id_user = ? AND Payment_Method = ?
         AND payment_Status = ? AND (bottype IS NULL OR bottype = '')");
-    $stmt->execute([$next, date('Y/m/d H:i:s'), $payment['id'], $payment['id_order'],
+    $now = new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran'));
+    $stmt->execute([$next, $now->format('Y/m/d H:i:s'), $payment['id'], $payment['id_order'],
         $payment['id_user'], $payment['Payment_Method'], $payment['payment_Status']]);
     if ($stmt->rowCount() !== 1) {
         throw new RuntimeException('Payment transition lost its lock');
@@ -225,34 +235,87 @@ function mirzaTargetTransition(array $ctx, string $previous, string $next): void
 }
 
 
-// Allocate the funds and reserve the target in one short transaction. No
-// external operations run until these changes have been durably committed.
+// A pure calculation shared by the settlement and the post-commit messages.
+// Preserve the gateway-specific settings and their existing rounding rules.
+function mirzaPaymentCashback(array $payment): int
+{
+    $key = match ($payment['Payment_Method']) {
+        'cart to cart', 'arze digital offline' => 'chashbackcart',
+        'Star Telegram' => 'chashbackstar',
+        'zarinpal' => 'chashbackzarinpal',
+        'aqayepardakht' => 'chashbackaqaypardokht',
+        'plisio' => 'chashbackplisio',
+        'nowpayment' => 'cashbacknowpayment',
+        'Currency Rial 1', 'Currency Rial 3' => 'chashbackiranpay1',
+        'Currency Rial 2' => 'chashbackiranpay2',
+        'AbanGateway' => 'chashbackiranpay4',
+        'variza' => 'chashbackvariza',
+        default => null,
+    };
+    if ($key === null) return 0;
+    $truncate = in_array($payment['Payment_Method'], ['variza', 'AbanGateway'], true);
+    $rate = $truncate ? getPaySettingValue($key, '0') : config_get('pay', $key, '0');
+    if (!is_numeric($rate) || !is_finite((float) $rate) || $rate <= 0 || $rate > 100) return 0;
+    if ($truncate) return (int) ((int) $payment['price'] * (int) $rate / 100);
+    return (int) round($payment['price'] * $rate / 100);
+}
+
+function mirzaSettlementContext(array $payment): ?array
+{
+    $target = mirzaPaymentTarget($payment);
+    if (!$target) return null;
+    $owners = mirzaSettlementRows('SELECT * FROM user WHERE id = ?', $payment['id_user']);
+    $paid = mirzaSettlementAmount($payment['price']);
+    if (!$paid || count($owners) !== 1 || (string) $owners[0]['id'] !== (string) $payment['id_user']
+        || !in_array((string) ($owners[0]['bottype'] ?? ''), ['', '0'], true)) return null;
+    $owner = $owners[0];
+    return $target + compact('payment', 'owner', 'paid');
+}
+
+// Keep only a one-use notification for this request. A paid row alone never
+// authorizes a message or another credit. Recheck it after any outer commit
+// (Stars and receipt review can roll back after a successful inner claim).
+function mirzaTopupNotice(array $payment, ?array $context = null): ?array
+{
+    global $pdo;
+    static $notices;
+    $notices ??= new WeakMap();
+    $notices[$pdo] ??= new ArrayObject();
+    $order = $payment['id_order'];
+    if ($context !== null) {
+        $notices[$pdo][$order] = $context;
+        return null;
+    }
+    $ctx = $notices[$pdo][$order] ?? null;
+    unset($notices[$pdo][$order]);
+    if (!$ctx || $payment['payment_Status'] !== 'paid') return null;
+    foreach (['id', 'id_order', 'id_user', 'price', 'Payment_Method'] as $field) {
+        if ($payment[$field] !== $ctx['payment'][$field]) return null;
+    }
+    $ctx['payment'] = $payment;
+    return $ctx;
+}
+
+// Reserve service funds before any external operation. Never turn a lost
+// service link or an old interrupted payment into a new wallet deposit.
 function mirzaBeginDelivery($orderId): ?array
 {
     return mirzaSettlementTransaction(static function () use ($orderId) {
         $payment = mirzaPaymentLocked($orderId);
-        if (!$payment || $payment['payment_Status'] !== 'processing') {
-            return null;
-        }
-        $target = mirzaPaymentTarget($payment);
-        $owners = mirzaSettlementRows('SELECT * FROM user WHERE id = ?', $payment['id_user']);
-        $paid = mirzaSettlementAmount($payment['price']);
-        if (!$target || !$paid || count($owners) !== 1 || (string) $owners[0]['id'] !== (string) $payment['id_user']
-            || !in_array((string) ($owners[0]['bottype'] ?? ''), ['', '0'], true)) {
+        if (!$payment) return null;
+        $notice = mirzaTopupNotice($payment);
+        if ($notice || $payment['payment_Status'] !== 'processing') return $notice;
+        $ctx = mirzaSettlementContext($payment);
+        if (!$ctx || $ctx['type'] === 'topup') {
             mirzaPaymentTransition($payment, 'review');
             return null;
         }
-        $owner = $owners[0];
-        $ctx = $target + compact('payment', 'owner', 'paid');
-        if ($target['type'] === 'topup') {
-            addBalance($owner['id'], $paid);
-            mirzaPaymentTransition($payment, 'paid');
-            return $ctx;
-        }
-        $remainder = $target['price'] - $paid;
+        $owner = $ctx['owner'];
+        $paid = $ctx['paid'];
+        $remainder = $ctx['price'] - $paid;
         if ($remainder > 0 && !deductBalance($owner, $remainder)) {
             addBalance($owner['id'], $paid);
-            mirzaTargetTransition($ctx, 'unpaid', $target['invoice'] ? 'Unsuccessful' : 'failed');
+            mirzaTargetTransition($ctx, 'unpaid', $ctx['invoice'] ? 'Unsuccessful' : 'failed');
             mirzaPaymentTransition($payment, 'paid');
             $ctx['type'] = 'insufficient';
             return $ctx;
@@ -296,7 +359,10 @@ function mirzaFinishDelivery(array $ctx, string $outcome): bool
             'review' => 'review',
         };
         mirzaTargetTransition($ctx, 'processing', $next);
-        if ($outcome === 'failed') {
+        if ($outcome === 'success') {
+            $reward = mirzaPaymentCashback($payment);
+            if ($reward > 0) addBalance($payment['id_user'], $reward);
+        } elseif ($outcome === 'failed') {
             // The entire order price (provider payment plus wallet debit)
             // is credited only after a definite refusal by the provider.
             addBalance($payment['id_user'], $ctx['price']);
@@ -333,7 +399,7 @@ function mirzaDeliver(array $ctx, callable $operation): ?array
         $outcome = 'review';
     }
     if (!mirzaFinishDelivery($ctx, $outcome)) {
-        sendmessage($ctx['owner']['id'], $textbotlang['users']['extend']['errorSupport'], $keyboard, 'HTML');
+        notifyPanelReview($ctx['owner']['id']);
         return null;
     }
     if ($outcome === 'failed') {

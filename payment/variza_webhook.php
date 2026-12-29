@@ -105,18 +105,10 @@ try {
     variza_webhook_respond(500, 'delivery failed');
 }
 
-// Cashback like every other gateway.
-$cashback = intval(getPaySettingValue('chashbackvariza', '0'));
-if ($cashback > 0) {
-    $buyer = select("user", "*", "id", $payment['id_user'], "select");
-    if ($buyer) {
-        $reward = intval($billed * $cashback / 100);
-        if ($reward > 0) {
-            addBalance($payment['id_user'], $reward);
-            $text_gift = sprintf($textbotlang['paymentGateway']['giftReport'], $reward);
-            sendmessage($payment['id_user'], $text_gift, null, 'HTML');
-        }
-    }
+$reward = mirzaPaymentCashback($payment);
+if ($reward > 0) {
+    $text_gift = sprintf($textbotlang['paymentGateway']['giftReport'], $reward);
+    sendmessage($payment['id_user'], $text_gift, null, 'HTML');
 }
 
 // Report to Channel_Report like zarinpal does.

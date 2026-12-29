@@ -59,6 +59,7 @@ class FakePanel extends ManagePanel
 {
     public array $events = [];
     public array $account;
+    public array $sourceChanges = [];
     public mixed $created = ['status'=>'successful', 'username'=>'sample', 'subscription_url'=>'https://target.invalid/sub/test', 'configs'=>[]];
     public mixed $verify = [];
     public bool $cleanup = true;
@@ -68,7 +69,8 @@ class FakePanel extends ManagePanel
     public array $duringCleanup;
     public function __construct()
     {
-        $this->account = ['status'=>'active', 'username'=>'sample', 'expire'=>time()+86400, 'data_limit'=>1000, 'used_traffic'=>200];
+        $this->account = ['status'=>'active', 'username'=>'sample', 'expire'=>time()+86400,
+            'data_limit'=>1000, 'used_traffic'=>200, 'data_limit_reset'=>'no_reset'];
     }
     function createUser($name_panel, $code_product, $usernameC, array $Data_Config)
     {
@@ -82,7 +84,7 @@ class FakePanel extends ManagePanel
     function DataUser($name_panel, $username)
     {
         $this->events[] = 'read:' . $name_panel;
-        if ($name_panel === 'old') return $this->account;
+        if ($name_panel === 'old') return isset($this->duringCreate) ? $this->sourceChanges + $this->account : $this->account;
         if (!is_array($this->verify)) return $this->verify;
         return $this->verify + ['used_traffic'=>0,'data_limit'=>$this->account['data_limit'] ? 800 : 0] + $this->account;
     }
@@ -154,7 +156,7 @@ $confirm = startTransfer();
 $oldUser = wallet();
 check(json_decode($oldUser['Processing_value_one'], true)['fee'] === 40, 'Discounted quote');
 callback($confirm);
-check($ManagePanel->events === ['read:old','read:old','create:new','read:new','remove:old'], 'Verify before remove');
+check($ManagePanel->events === ['read:old','read:old','create:new','read:new','read:old','remove:old'], 'Verify both panels before remove');
 check(array_slice($ManagePanel->duringCreate, 0, 3) === [false, 'pending','old'], 'Durable reservation before external creation');
 $data = $ManagePanel->duringCreate[3];
 check($data['type'] === 'location_transfer' && $data['data_limit'] === 800 && $data['expire'] === $ManagePanel->account['expire'], 'Keep remaining quota and deadline');
@@ -163,14 +165,17 @@ check(history()['output'] === '' && history()['price'] === 40 && wallet()['Balan
 check(select('invoice', '*', 'id_invoice', 'other')['Service_location'] === 'else', 'No other invoice changed');
 callback($confirm);
 callback($confirm, $oldUser);
-check(wallet()['Balance'] === 60 && count($ManagePanel->events) === 5, 'Callback replay');
+check(wallet()['Balance'] === 60 && count($ManagePanel->events) === 6, 'Callback replay');
 
 foreach (['free','legacy','unlimited','credit'] as $mode) {
     setupFixture();
     $pdo->exec("ALTER TABLE invoice ADD COLUMN inboundid TEXT");
     if ($mode === 'legacy') $panels[1]['priceChangeloc'] = null;
     if ($mode === 'free') $setting['limitnumber'] = '{"free":1,"all":1}';
-    if ($mode === 'unlimited') $ManagePanel->account = ['data_limit'=>null, 'expire'=>0] + $ManagePanel->account;
+    if ($mode === 'unlimited') {
+        $ManagePanel->account = ['data_limit'=>null, 'expire'=>0, 'data_limit_reset'=>null] + $ManagePanel->account;
+        $ManagePanel->sourceChanges = ['data_limit'=>0, 'expire'=>null, 'used_traffic'=>201];
+    }
     if ($mode === 'credit') $pdo->exec("UPDATE user SET agent='n2', Balance=0, maxbuyagent=40");
     callback(startTransfer());
     $balance = match ($mode) { 'credit'=>-40, 'unlimited'=>60, default=>100 };
@@ -185,8 +190,10 @@ foreach ([['url_panel'=>'https://OLD.invalid:443/'],['status'=>'inactive'],['age
     callback('changelocselectlo-b');
     check(!history() && count($edits) === 1 && count($messages) === 1, 'Unavailable target rejected before charge');
 }
-foreach (['owner','fee','target','limit','old-button','spent','expired','identity','malformed','stale'] as $failure) {
+foreach (['owner','fee','target','limit','old-button','spent','expired','identity','malformed','stale',
+    'recurring','unknown-reset','unverifiable-target'] as $failure) {
     setupFixture();
+    if ($failure === 'unverifiable-target') $panels[1]['type'] = 'marzneshin';
     $confirm = startTransfer();
     $stale = null;
     switch ($failure) {
@@ -196,6 +203,8 @@ foreach (['owner','fee','target','limit','old-button','spent','expired','identit
         case 'limit': $setting['limitnumber'] = '{"all":0,"free":0}'; break;
         case 'old-button': $confirm = 'confirmchangeloccha_order'; break;
         case 'spent': $ManagePanel->account['used_traffic'] = 1000; break;
+        case 'recurring': $ManagePanel->account['data_limit_reset'] = 'month'; break;
+        case 'unknown-reset': unset($ManagePanel->account['data_limit_reset']); break;
         case 'expired': $ManagePanel->account['expire'] = time()-1; break;
         case 'identity': $ManagePanel->account['username'] = 'another'; break;
         case 'malformed': unset($ManagePanel->account['expire']); break;
@@ -205,7 +214,8 @@ foreach (['owner','fee','target','limit','old-button','spent','expired','identit
     unchanged($failure);
     check(!history() && !in_array('create:new', $ManagePanel->events), $failure);
 }
-foreach (['failed','unknown','throw','missing','malformed','wrong','read','quota','deadline','invoice'] as $mode) {
+foreach (['failed','unknown','throw','missing','malformed','wrong','read','quota','deadline','invoice',
+    'used','reset','missing-reset','source-read','source-renewal','source-quota','source-reset','source-usage'] as $mode) {
     setupFixture();
     $confirm = startTransfer();
     switch ($mode) {
@@ -216,6 +226,14 @@ foreach (['failed','unknown','throw','missing','malformed','wrong','read','quota
         case 'wrong': $ManagePanel->created['username'] = 'another'; break;
         case 'read': $ManagePanel->verify = null; break;
         case 'quota': $ManagePanel->verify = ['data_limit'=>0]; break;
+        case 'used': $ManagePanel->verify = ['used_traffic'=>1]; break;
+        case 'reset': $ManagePanel->verify = ['data_limit_reset'=>'day']; break;
+        case 'missing-reset': $ManagePanel->verify = ['data_limit_reset'=>null]; break;
+        case 'source-read': $ManagePanel->sourceChanges = ['status'=>'Unsuccessful']; break;
+        case 'source-renewal': $ManagePanel->sourceChanges = ['expire'=>$ManagePanel->account['expire'] + 86400]; break;
+        case 'source-quota': $ManagePanel->sourceChanges = ['data_limit'=>2000]; break;
+        case 'source-reset': $ManagePanel->sourceChanges = ['data_limit_reset'=>'week']; break;
+        case 'source-usage': $ManagePanel->sourceChanges = ['used_traffic'=>201]; break;
         case 'deadline': $ManagePanel->verify = ['expire'=>0]; break;
         case 'invoice': $ManagePanel->changeInvoice = true; break;
     }

@@ -30,7 +30,8 @@ function check($ok, string $case): void
 function clearSelectCache($table = null): void {}
 function isTelegramChatIdEmpty($id): bool { return empty($id); }
 function config_all(...$args): array { return ['scorestatus' => '0', 'Channel_Report' => '']; }
-function config_get(...$args) { return '0'; }
+function config_get($scope, $key, ...$args) { return $GLOBALS['rates'][$scope][$key] ?? '0'; }
+function getPaySettingValue($key, $default) { return config_get('pay', $key, $default); }
 function select($table, ...$args): array
 {
     if ($table === 'marzban_panel') return ['code_panel' => '11', 'name_panel' => 'demo', 'Methodextend' => 'renew'];
@@ -56,7 +57,8 @@ function state(): string
 }
 function setupFixture(): void
 {
-    global $pdo, $ManagePanel;
+    global $pdo, $ManagePanel, $rates;
+    $rates = [];
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $pdo->exec("CREATE TABLE user (id TEXT PRIMARY KEY, username TEXT, Balance INTEGER, bottype TEXT, agent TEXT)");
     $pdo->exec("INSERT INTO user VALUES ('7','owner',100,NULL,'f'), ('8','other',10,NULL,'f')");
@@ -104,11 +106,13 @@ check(!mirzaGatewayOrder('zarinpal', 'REF', true) && !mirzaGatewayOrder('plisio'
 $old = mirzaGatewayOrder('zarinpal', 'ref', true);
 $pdo->exec("UPDATE payment_report SET price = '61'");
 check(!claimPaymentPaid('order', 'zarinpal', 7, verified: $old), 'Stale provider snapshot');
-$pdo->exec("UPDATE payment_report SET price = '60'");
+$pdo->exec("UPDATE payment_report SET price = '60', id_invoice = 'changed'");
+check(!claimPaymentPaid('order', 'zarinpal', 7, verified: $old) && state() === 'Unpaid', 'Stale purchase link rejected');
+$pdo->exec("UPDATE payment_report SET id_invoice = 'none'");
 $pdo->beginTransaction();
-check(claim() && $pdo->inTransaction() && state() === 'processing', 'Outer transaction retained');
+check(claim() && $pdo->inTransaction() && state() === 'paid' && balance() === 160, 'Outer transaction retained');
 $pdo->rollBack();
-check(state() === 'Unpaid', 'Outer rollback');
+check(state() === 'Unpaid' && balance() === 100 && !DirectPayment('order'), 'Outer rollback cancels deposit and notice');
 check(claim() && !claim() && DirectPayment('order') && state() === 'paid' && balance() === 160, 'One wallet deposit');
 check(!claim() && !DirectPayment('order') && balance() === 160, 'Replay blocked');
 foreach (['paid', 'reject', 'expire', 'waiting', 'review', 'processing', 'fulfilling'] as $state) {
@@ -131,17 +135,66 @@ foreach (['-1', '0', '1e3', '23x', '2147483648'] as $bad) {
     check(!claim(), 'Invalid amount');
 }
 setupFixture();
+$pdo->exec("UPDATE payment_report SET id_invoice='0|0'");
+check(claim() && !DirectPayment('order') && state()==='review' && balance()===100, 'No legacy exception for online providers');
+setupFixture();
 $pdo->exec("UPDATE payment_report SET id_invoice='getconfigafterpay|missing'");
 check(claim() && !DirectPayment('order') && state() === 'review' && balance() === 100, 'Detached purchase is not a top-up');
 setupFixture();
 $pdo->exec("UPDATE user SET Balance=2147483647 WHERE id='7'");
-check(claim(), 'Claim before failed wallet update');
 try {
-    DirectPayment('order');
+    claim();
     check(false, 'Wallet overflow must fail');
 } catch (RuntimeException $error) {
-    check(state() === 'processing' && !claim() && balance() === 2147483647, 'Wallet failure rolled back atomically');
+    check(state() === 'Unpaid' && !DirectPayment('order') && balance() === 2147483647, 'Wallet failure rolled back atomically');
 }
+
+foreach ([
+    'zarinpal'=>'chashbackzarinpal', 'variza'=>'chashbackvariza', 'AbanGateway'=>'chashbackiranpay4',
+    'aqayepardakht'=>'chashbackaqaypardokht', 'plisio'=>'chashbackplisio', 'nowpayment'=>'cashbacknowpayment',
+    'Currency Rial 1'=>'chashbackiranpay1', 'Currency Rial 2'=>'chashbackiranpay2', 'Currency Rial 3'=>'chashbackiranpay1',
+    'Star Telegram'=>'chashbackstar', 'cart to cart'=>'chashbackcart', 'arze digital offline'=>'chashbackcart',
+] as $method=>$key) {
+    setupFixture();
+    $rates['pay'][$key] = '10';
+    $expected = $key === 'chashbackcart' ? 'waiting' : 'Unpaid';
+    $pdo->prepare("UPDATE payment_report SET payment_Status=?, Payment_Method=?, price='66'")->execute([$expected, $method]);
+    $payment = mirzaGatewayOrder($method, 'order');
+    $reward = in_array($method, ['variza', 'AbanGateway'], true) ? 6 : 7;
+    check(claimPaymentPaid('order', $method, 7, $expected, $payment) && state() === 'paid' && balance() === 166+$reward,
+        'Deposit and reward committed before notification ' . $method);
+    check(!claimPaymentPaid('order', $method, 7, $expected) && DirectPayment('order') && !DirectPayment('order')
+        && mirzaPaymentCashback($payment) === $reward && balance() === 166+$reward, 'No replay of reward ' . $method);
+}
+setupFixture();
+$rates['pay']['chashbackzarinpal'] = '10';
+$pdo->exec("CREATE TRIGGER reject_reward BEFORE UPDATE OF Balance ON user WHEN NEW.Balance > 160 BEGIN SELECT RAISE(FAIL,'denied'); END");
+try {
+    claim();
+    check(false, 'Reward failure must fail claim');
+} catch (PDOException $error) {
+    check(state() === 'Unpaid' && balance() === 100 && !DirectPayment('order'), 'Reward failure rolls back principal and claim');
+}
+$pdo->exec('DROP TRIGGER reject_reward');
+check(claim() && state() === 'paid' && balance() === 166 && !claim(), 'Safe retry after failed reward');
+setupFixture();
+$pdo->exec("UPDATE payment_report SET payment_Status='processing'");
+check(!DirectPayment('order') && balance()===100 && state()==='review', 'Legacy interrupted payment requires evidence');
+setupFixture();
+linked();
+check(claim() && state()==='processing', 'Payment bound to service');
+$pdo->exec("UPDATE invoice SET id_payment=NULL");
+check(!DirectPayment('order') && state()==='review' && balance()===100, 'Lost link after claim never becomes deposit');
+setupFixture();
+linked('extra_user');
+$rates['pay']['chashbackzarinpal'] = '10';
+check(claim() && balance() === 100 && state() === 'processing', 'No service cashback before delivery');
+check(DirectPayment('order') && balance() === 66 && !DirectPayment('order') && balance() === 66, 'Successful delivery earns one payment reward');
+setupFixture();
+linked('extra_user');
+$rates['pay']['chashbackzarinpal'] = '10';
+$ManagePanel->result = ['status'=>false];
+check(claim() && !DirectPayment('order') && balance() === 160, 'No payment reward after compensation');
 
 foreach ([
     "UPDATE invoice SET id_user='8'",

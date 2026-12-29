@@ -20,6 +20,7 @@ final class ReceiptReview
         return hash('sha256', serialize([
             (string) $row['id'], (string) $row['id_order'], (string) $row['id_user'], $row['Payment_Method'],
             (string) $row['price'], $row['payment_Status'], $row['at_updated'], $row['dec_not_confirmed'],
+            $row['id_invoice'] ?? null,
         ]));
     }
 
@@ -91,14 +92,18 @@ final class ReceiptReview
     }
 
     /** Commit the claim before DirectPayment performs any remote work. */
-    public static function claim(array $candidate, string $entry = ''): bool
+    public static function claim(array $candidate, string $entry = '', bool $manual = false): bool
     {
-        return self::waitingRow($candidate['id_order'], static function ($row) use ($candidate, $entry) {
+        return self::waitingRow($candidate['id_order'], static function ($row) use ($candidate, $entry, $manual) {
+            // This compatibility path requires an explicit reviewer action.
+            if (!$manual && mirzaLegacyManualDeposit($row)) return null;
             if (self::fingerprint($row) !== self::fingerprint($candidate)
                 || (isset($candidate['linked']) && $row['linked'] !== $candidate['linked'])) return null;
+            // Record the review under the same lock before the claim can
+            // finalize a top-up. A failed claim rolls back the note as well.
+            if ($entry !== '' && !self::record($row, 'waiting', $entry)) return null;
             if (!claimPaymentPaid($row['id_order'], $row['Payment_Method'], $row['id_user'], 'waiting')) return null;
-            $row['payment_Status'] = 'processing';
-            return $entry === '' ? $row : self::record($row, 'processing', $entry);
+            return $row;
         }) !== null;
     }
 
@@ -141,10 +146,7 @@ final class ReceiptReview
 
     public static function cashback(array $row): int
     {
-        $percent = config_get('pay', 'chashbackcart');
-        if (!is_numeric($percent) || $percent <= 0 || $percent > 100) return 0;
-        $amount = (int) round($row['price'] * $percent / 100);
-        if ($amount > 0) addBalance($row['id_user'], $amount);
-        return $amount;
+        // Post-commit notification only. Settlement already credited the reward.
+        return mirzaPaymentCashback($row);
     }
 }

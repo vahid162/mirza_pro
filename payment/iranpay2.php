@@ -199,12 +199,9 @@ try {
     return;
 }
 cubepay_emit('success', $page_texts, $data_order_id, $price, $page_lang);
-$pricecashback = config_get('pay', "chashbackiranpay2");
+$result_cashback = mirzaPaymentCashback($Payment_report);
 $Balance_id = select("user", "*", "id", $Payment_report['id_user'], "select");
-if ($pricecashback != "0") {
-    $result_cashback = ($Payment_report['price'] * $pricecashback) / 100;
-    addBalance($Balance_id['id'], $result_cashback);
-    $pricecashback = number_format($pricecashback);
+if ($result_cashback > 0) {
     $text_report = sprintf($textbotlang['paymentGateway']['giftReport'], $result_cashback);
     sendmessage($Balance_id['id'], $text_report, null, 'HTML');
 }

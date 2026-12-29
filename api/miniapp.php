@@ -696,7 +696,7 @@ function mini_services(array $data, string $method): void
                 continue;
             if ($result['one_buy_status'] == "1") {
                 if ($countorder === null) {
-                    $stmts2 = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status != 'Unpaid' AND id_user = :mp4");
+                    $stmts2 = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status NOT IN ('Unsuccessful','failed') AND (Status != 'unpaid' OR id_payment IS NOT NULL) AND id_user = :mp4");
                     $stmts2->execute([':mp4' => $user_info['id']]);
                     $countorder = (int) $stmts2->fetchColumn();
                 }
@@ -852,7 +852,7 @@ function mini_purchase(array $data, string $method): void
                 || ($product['status_product'] ?? '') == "disable"
                 || in_array($panel['name_panel'], $hide_panel);
             if (!$blocked && ($product['one_buy_status'] ?? null) == "1") {
-                $stmtOneBuy = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status != 'Unpaid' AND id_user = :uid");
+                $stmtOneBuy = $pdo->prepare("SELECT COUNT(*) FROM invoice WHERE Status NOT IN ('Unsuccessful','failed') AND (Status != 'unpaid' OR id_payment IS NOT NULL) AND id_user = :uid");
                 $stmtOneBuy->execute([':uid' => $user_info['id']]);
                 if ((int) $stmtOneBuy->fetchColumn() != 0) {
                     $blocked = true;
@@ -942,63 +942,12 @@ function mini_purchase(array $data, string $method): void
     }
     $price_product = $product['price_product'];
 
-    $charged = false;
-    if ($price_product > 0) {
-        if ($user_info['agent'] == "n2") {
-            $min_balance = intval($user_info['maxbuyagent']) != 0 ? -intval($user_info['maxbuyagent']) : PHP_INT_MIN;
-            $error_msg = $textbotlang['users']['Balance']['maxpurchasereached'];
-        } else {
-            $min_balance = 0;
-            $error_msg = $textbotlang['users']['Balance']['lessThanPrice'];
-        }
-        $stmt = $pdo->prepare("UPDATE user SET Balance = Balance - :price WHERE id = :id AND Balance - :price_check >= :min_balance");
-        $stmt->execute([':price' => $price_product, ':id' => $user_info['id'], ':price_check' => $price_product, ':min_balance' => $min_balance]);
-        if ($stmt->rowCount() === 0) {
-            http_response_code(500);
-            echo json_encode(array(
-                'status' => false,
-                'msg' => $error_msg
-            ));
-            return;
-        }
-        $charged = true;
-    }
-
     $randomString = bin2hex(random_bytes(4));
-
-    $rolledBack = false;
-    $refundOnFailure = function () use ($pdo, $user_info, $price_product, $randomString, &$charged, &$rolledBack) {
-        if ($rolledBack) {
-            return;
-        }
-        $rolledBack = true;
-
-        try {
-            $stmt = $pdo->prepare("DELETE FROM invoice WHERE id_invoice = :id_invoice");
-            $stmt->execute([':id_invoice' => $randomString]);
-        } catch (Exception $e) {
-            error_log('Mini App invoice rollback failed');
-        }
-
-        if (!$charged) {
-            return;
-        }
-
-        try {
-            $stmt = $pdo->prepare("UPDATE user SET Balance = Balance + :price WHERE id = :id");
-            $stmt->execute([':price' => $price_product, ':id' => $user_info['id']]);
-            $charged = false;
-        } catch (Exception $e) {
-            error_log('Mini App refund failed');
-        }
-    };
-
     try {
         $username_ac = generateUsername($user_info['id'], $panel['MethodUsername'], $user_info['username'], $randomString, $data['custom_username'] ?? null, $panel['namecustom'], $user_info['namecustom']);
         $username_ac = strtolower($username_ac);
         $DataUserOut = $ManagePanel->DataUser($panel['name_panel'], $username_ac);
         if (isset($DataUserOut['username']) || rowExists("invoice", "username", $username_ac)) {
-            $refundOnFailure();
             http_response_code(500);
             echo json_encode(array(
                 'status' => false,
@@ -1010,11 +959,6 @@ function mini_purchase(array $data, string $method): void
             'volume' => false,
             'time' => false,
         ));
-        $stmt = $pdo->prepare("INSERT IGNORE INTO invoice (id_user, id_invoice, username,time_sell, Service_location, name_product, price_product, Volume, Service_time,Status,note,refral,notifctions) VALUES (?, ?, ?, ?, ?, ?, ?, ?,?,?,?,?,?)");
-        $Status = "active";
-        $date = time();
-        $custom_note = isset($data['custom_note']) && strlen(strval($data['custom_note'])) > 1 ? $data['custom_note'] : null;
-        $stmt->execute([$user_info['id'], $randomString, $username_ac, $date, $panel['name_panel'], $product['name_product'], $price_product, $product['Volume_constraint'], $product['Service_time'], $Status, $custom_note, $user_info['affiliates'], $notifctions]);
         $datetimestep = strtotime("+" . $product['Service_time'] . "days");
         if ($product['Service_time'] == 0) {
             $datetimestep = 0;
@@ -1028,30 +972,77 @@ function mini_purchase(array $data, string $method): void
             'username' => $user_info['username'],
             'type' => 'buy'
         );
+        // Persist the reservation before the remote write, including if the worker stops mid-request.
+        $pdo->beginTransaction();
+        if ($price_product > 0) {
+            if ($user_info['agent'] == "n2") {
+                $min_balance = intval($user_info['maxbuyagent']) != 0 ? -intval($user_info['maxbuyagent']) : PHP_INT_MIN;
+                $error_msg = $textbotlang['users']['Balance']['maxpurchasereached'];
+            } else {
+                $min_balance = 0;
+                $error_msg = $textbotlang['users']['Balance']['lessThanPrice'];
+            }
+            $stmt = $pdo->prepare("UPDATE user SET Balance = Balance - :price WHERE id = :id AND Balance - :price_check >= :min_balance");
+            $stmt->execute([':price' => $price_product, ':id' => $user_info['id'], ':price_check' => $price_product, ':min_balance' => $min_balance]);
+            if ($stmt->rowCount() !== 1) {
+                $pdo->rollBack();
+                http_response_code(500);
+                echo json_encode(['status' => false, 'msg' => $error_msg]);
+                return;
+            }
+        }
+        $stmt = $pdo->prepare("INSERT INTO invoice (id_user, id_invoice, username,time_sell, Service_location, name_product, price_product, Volume, Service_time,Status,note,refral,notifctions) VALUES (?, ?, ?, ?, ?, ?, ?, ?,?,?,?,?,?)");
+        $custom_note = isset($data['custom_note']) && strlen(strval($data['custom_note'])) > 1 ? $data['custom_note'] : null;
+        $stmt->execute([$user_info['id'], $randomString, $username_ac, time(), $panel['name_panel'], $product['name_product'], $price_product, $product['Volume_constraint'], $product['Service_time'], 'review', $custom_note, $user_info['affiliates'], $notifctions]);
+        if ($stmt->rowCount() !== 1) throw new RuntimeException();
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Mini App reservation failed');
+        http_response_code(500);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['sell']['subscriptionError']]);
+        return;
+    }
+
+    $outcome = 'review';
+    try {
         $dataoutput = $ManagePanel->createUser($panel['name_panel'], $product['code_product'], $username_ac, $datac);
-        if (!is_array($dataoutput) || ($dataoutput['username'] ?? null) == null) {
-            $refundOnFailure();
-
-            http_response_code(500);
-            echo json_encode(array(
-                'status' => false,
-                'msg' => $textbotlang['users']['sell']['subscriptionError']
-            ));
-
-            $errorDetail = json_encode(is_array($dataoutput) ? ($dataoutput['msg'] ?? null) : null);
-            $texterros = sprintf($textbotlang['Admin']['reportgroup']['errorSubscriptionCreateAdmin'], $errorDetail, $user_info['id'], $user_info['username'], $panel['name_panel']);
-            sendReport($texterros, $setting['Channel_Report'], $errorreport);
-            return;
+        $where = "WHERE id_invoice = ? AND id_user = ? AND username = ? AND Status = 'review'";
+        $order = [$randomString, $user_info['id'], $username_ac];
+        if (is_array($dataoutput) && empty($dataoutput['outcome_unknown'])) {
+            $status = $dataoutput['status'] ?? null;
+            if (in_array($status, [true, 'successful'], true) && ($dataoutput['username'] ?? null) === $username_ac) {
+                $stmt = $pdo->prepare("UPDATE invoice SET Status = 'active' $where");
+                $stmt->execute($order);
+                if ($stmt->rowCount() === 1) $outcome = 'success';
+            } elseif (in_array($status, [false, 'Unsuccessful'], true) && empty($dataoutput['username'])) {
+                // Only an explicit rejection permits undoing both parts of this reservation.
+                $pdo->beginTransaction();
+                $stmt = $pdo->prepare("DELETE FROM invoice $where");
+                $stmt->execute($order);
+                if ($stmt->rowCount() !== 1) throw new RuntimeException();
+                if ($price_product > 0) {
+                    $stmt = $pdo->prepare("UPDATE user SET Balance = Balance + ? WHERE id = ?");
+                    $stmt->execute([$price_product, $user_info['id']]);
+                    if ($stmt->rowCount() !== 1) throw new RuntimeException();
+                }
+                $pdo->commit();
+                $outcome = 'failed';
+            }
         }
     } catch (Throwable $e) {
-        error_log('Mini App purchase failed');
-        $refundOnFailure();
-
-        http_response_code(500);
-        echo json_encode(array(
-            'status' => false,
-            'msg' => $textbotlang['users']['sell']['subscriptionError']
-        ));
+        if ($pdo->inTransaction()) $pdo->rollBack();
+    }
+    if ($outcome !== 'success') {
+        $report = $outcome === 'review' ? 'Mini App purchase needs review' : 'Mini App purchase rejected';
+        error_log($report);
+        try {
+            sendReport($report, $setting['Channel_Report'], $errorreport);
+        } catch (Throwable $e) {
+            error_log('Mini App purchase report failed');
+        }
+        http_response_code($outcome === 'review' ? 409 : 500);
+        echo json_encode(['status' => false, 'msg' => $textbotlang['users']['sell']['subscriptionError']]);
         return;
     }
 

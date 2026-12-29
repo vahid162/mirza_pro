@@ -106,18 +106,14 @@ try {
 mirzaRecordGatewayResult($payment, $response);
 $buyer = select("user", "*", "id", $payment['id_user'], "select");
 
-$cashback = intval(getPaySettingValue('chashbackiranpay4', '0'));
-if ($cashback > 0 && $buyer) {
-    $reward = intval($price * $cashback / 100);
-    if ($reward > 0) {
-        addBalance($payment['id_user'], $reward);
-        sendmessage(
-            $buyer['id'],
-            sprintf($textbotlang['paymentGateway']['giftReport'], number_format($reward)),
-            null,
-            'HTML'
-        );
-    }
+$reward = mirzaPaymentCashback($payment);
+if ($reward > 0 && $buyer) {
+    sendmessage(
+        $buyer['id'],
+        sprintf($textbotlang['paymentGateway']['giftReport'], number_format($reward)),
+        null,
+        'HTML'
+    );
 }
 
 if ($buyer && strlen((string) ($setting['Channel_Report'] ?? '')) > 0) {
