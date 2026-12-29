@@ -2,7 +2,7 @@ name: Test and release Mirza Pro
 
 on:
   push:
-    branches: [main, 'release/pro-0.9.8.1']
+    branches: [main, 'release/pro-0.9.8.2']
     paths: [version]
   pull_request:
     branches: [main]
@@ -51,7 +51,7 @@ jobs:
           python3 tests/ci-bundle.py dist
           echo "version=$(cat version)" >> "$GITHUB_OUTPUT"
       - name: Save tested release files
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.1')
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.2')
         uses: actions/upload-artifact@v4
         with:
           name: hosting-release
@@ -64,7 +64,7 @@ jobs:
 
   release:
     needs: validate
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.1')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.2')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -78,8 +78,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          if [[ "$GITHUB_REF" == "refs/heads/release/pro-0.9.8.1" ]]; then
-            [[ "$VERSION" == "0.9.8.1" ]]
+          if [[ "$GITHUB_REF" == "refs/heads/release/pro-0.9.8.2" ]]; then
+            [[ "$VERSION" == "0.9.8.2" ]]
             latest=false
           else
             [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
