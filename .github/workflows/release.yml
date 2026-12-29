@@ -2,7 +2,7 @@ name: Test and release Mirza Pro
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/pro-0.9.8.1']
     paths: [version]
   pull_request:
     branches: [main]
@@ -51,7 +51,7 @@ jobs:
           python3 tests/ci-bundle.py dist
           echo "version=$(cat version)" >> "$GITHUB_OUTPUT"
       - name: Save tested release files
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.1')
         uses: actions/upload-artifact@v4
         with:
           name: hosting-release
@@ -64,7 +64,7 @@ jobs:
 
   release:
     needs: validate
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/pro-0.9.8.1')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -78,8 +78,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF" == "refs/heads/release/pro-0.9.8.1" ]]; then
+            [[ "$VERSION" == "0.9.8.1" ]]
+            latest=false
+          else
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            latest=true
+          fi
           grep -Fxq "# Mirza Pro $VERSION" RELEASE_NOTES.md
           FILE="mirza-pro-host-${VERSION}.zip"
           (cd dist && sha256sum --check "${FILE}.sha256")
-          gh release create "$VERSION" "dist/$FILE" "dist/${FILE}.sha256" --target "$GITHUB_SHA" --title "Mirza Pro $VERSION" --notes-file RELEASE_NOTES.md --latest
+          gh release create "$VERSION" "dist/$FILE" "dist/${FILE}.sha256" --target "$GITHUB_SHA" --title "Mirza Pro $VERSION" --notes-file RELEASE_NOTES.md --latest="$latest"
